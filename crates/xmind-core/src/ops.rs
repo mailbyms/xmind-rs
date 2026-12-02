@@ -722,6 +722,119 @@ fn native_summary_parents(topic: &Topic, id: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Native XMind `summaries[].range` is a *literal index pair* into the
+/// parent's `children` array. Any structural edit that adds/removes siblings
+/// shifts those indices, so the 概要 topic silently stops being laid out once
+/// an index runs past the end (the 概要 itself is still in the document).
+/// Before such an edit we remember **every** covered topic by id; afterwards
+/// we rewrite the index pair around the ones that survived. Remembering only
+/// the two ends would collapse a 概要 to one topic when its last topic was
+/// deleted instead of shrinking the brace over the remaining siblings.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryRangeSnapshot {
+    entries: Vec<SummaryRangeEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct SummaryRangeEntry {
+    parent_id: String,
+    topic_id: String,
+    covered_ids: Vec<String>,
+}
+
+fn literal_indices(text: &str) -> Option<(usize, usize)> {
+    let inner = text.trim().trim_start_matches('(').trim_end_matches(')');
+    let mut parts = inner.split(',');
+    let a = parts.next()?.trim().parse::<usize>().ok()?;
+    let b = parts.next()?.trim().parse::<usize>().ok()?;
+    Some((a.min(b), a.max(b)))
+}
+
+/// Capture every native 概要 range as the ids of the topics it covers.
+pub fn snapshot_summary_ranges(doc: &Document) -> SummaryRangeSnapshot {
+    fn walk(topic: &Topic, out: &mut Vec<SummaryRangeEntry>) {
+        if let Some(list) = topic.extra.get("summaries").and_then(Value::as_array) {
+            for item in list {
+                let Some(topic_id) = item.get("topicId").and_then(Value::as_str) else { continue };
+                let Some(range) = item.get("range").and_then(Value::as_str) else { continue };
+                let Some((a, b)) = literal_indices(range) else { continue };
+                if b >= topic.children.len() { continue; }
+                let covered_ids = topic.children[a..=b].iter()
+                    .map(|topic| topic.id.clone())
+                    .collect();
+                out.push(SummaryRangeEntry {
+                    parent_id: topic.id.clone(),
+                    topic_id: topic_id.to_string(),
+                    covered_ids,
+                });
+            }
+        }
+        for child in child_groups(topic) {
+            walk(child, out);
+        }
+    }
+    let mut entries = Vec::new();
+    for sheet in &doc.sheets {
+        walk(&sheet.root, &mut entries);
+    }
+    SummaryRangeSnapshot { entries }
+}
+
+fn find_topic_mut_in_doc<'a>(doc: &'a mut Document, id: &str) -> Option<&'a mut Topic> {
+    for sheet in &mut doc.sheets {
+        if let Some(found) = find_mut(&mut sheet.root, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn drop_summary_registration(topic: &mut Topic, topic_id: &str) {
+    if let Some(list) = topic.extra.get_mut("summaries").and_then(Value::as_array_mut) {
+        list.retain(|item| item.get("topicId").and_then(Value::as_str) != Some(topic_id));
+    }
+    if topic.extra.get("summaries")
+        .and_then(Value::as_array).is_some_and(|list| list.is_empty())
+    {
+        topic.extra.remove("summaries");
+    }
+}
+
+fn rewrite_summary_range(topic: &mut Topic, topic_id: &str, a: usize, b: usize) {
+    if let Some(list) = topic.extra.get_mut("summaries").and_then(Value::as_array_mut) {
+        for item in list.iter_mut()
+            .filter(|it| it.get("topicId").and_then(Value::as_str) == Some(topic_id))
+        {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("range".into(), json!(format!("({a},{b})")));
+            }
+        }
+    }
+}
+
+/// Rewrite native 概要 ranges after a structural edit so they keep covering
+/// the same topics. A registration whose 概要 topic was deleted, or whose
+/// covered topics are all gone, is cleaned up instead of left dangling.
+pub fn restore_summary_ranges(doc: &mut Document, snapshot: &SummaryRangeSnapshot) {
+    for entry in &snapshot.entries {
+        let Some(parent) = find_topic_mut_in_doc(doc, &entry.parent_id) else { continue };
+        if !parent.summary.iter().any(|topic| topic.id == entry.topic_id) {
+            drop_summary_registration(parent, &entry.topic_id);
+            continue;
+        }
+        let covered: Vec<usize> = parent.children.iter().enumerate()
+            .filter(|(_, child)| entry.covered_ids.contains(&child.id))
+            .map(|(index, _)| index)
+            .collect();
+        if covered.is_empty() {
+            drop_summary_registration(parent, &entry.topic_id);
+            parent.summary.retain(|topic| topic.id != entry.topic_id);
+            continue;
+        }
+        rewrite_summary_range(parent, &entry.topic_id, covered[0], *covered.last().unwrap());
+    }
+}
+
 /// Drop a 概要's registration as well as the topic itself, otherwise XMind
 /// keeps an empty brace pointing at a topic that no longer exists.
 fn remove_summary_refs(topic: &mut Topic, id: &str) {

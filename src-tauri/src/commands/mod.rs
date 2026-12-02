@@ -79,16 +79,39 @@ fn export_image_urls(doc: &Document, state: &AppState) -> HashMap<String, String
     out
 }
 
-fn mutate<F>(state: &State<'_, AppState>, action: F) -> Result<Snapshot, String>
+fn mutate_with_summary_sync<F>(state: &State<'_, AppState>, action: F, sync: bool) -> Result<Snapshot, String>
 where
     F: FnOnce(&mut Document),
 {
     state.begin_mutation();
     {
         let mut document = state.document.lock().unwrap();
+        // Native XMind summaries store literal sibling indices. A structural
+        // edit shifts them; restore them from topic ids so a 概要 does not
+        // vanish just because a topic before its range was deleted.
+        let ranges = sync.then(|| ops::snapshot_summary_ranges(&document));
         action(&mut document);
+        if let Some(ranges) = ranges {
+            ops::restore_summary_ranges(&mut document, &ranges);
+        }
     }
     Ok(state.snapshot())
+}
+
+fn mutate<F>(state: &State<'_, AppState>, action: F) -> Result<Snapshot, String>
+where
+    F: FnOnce(&mut Document),
+{
+    mutate_with_summary_sync(state, action, true)
+}
+
+/// For operations that deliberately rewrite a 概要 range (dragging a handle):
+/// restoring the pre-edit range would undo the user's gesture.
+fn mutate_no_summary_sync<F>(state: &State<'_, AppState>, action: F) -> Result<Snapshot, String>
+where
+    F: FnOnce(&mut Document),
+{
+    mutate_with_summary_sync(state, action, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +516,20 @@ pub fn doc_set_style(state: State<'_, AppState>, id: String, style: TopicStyle) 
     mutate(&state, |doc| { ops::set_style(doc, &id, style); })
 }
 
+/// Same style patch on every box-selected topic, as one undo step.
+#[tauri::command]
+pub fn doc_set_style_many(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    style: TopicStyle,
+) -> Result<Snapshot, String> {
+    mutate(&state, |doc| {
+        for id in &ids {
+            ops::set_style(doc, id, style.clone());
+        }
+    })
+}
+
 #[tauri::command]
 pub fn doc_set_width(
     state: State<'_, AppState>,
@@ -563,6 +600,18 @@ pub fn doc_clear_style(state: State<'_, AppState>, id: String) -> Result<Snapsho
         ops::clear_style(doc, &id);
         if let Some(topic) = ops::find_mut(doc.root_mut(), &id) {
             topic.extra.remove("style");
+        }
+    })
+}
+
+#[tauri::command]
+pub fn doc_clear_style_many(state: State<'_, AppState>, ids: Vec<String>) -> Result<Snapshot, String> {
+    mutate(&state, |doc| {
+        for id in &ids {
+            ops::clear_style(doc, id);
+            if let Some(topic) = ops::find_mut(doc.root_mut(), id) {
+                topic.extra.remove("style");
+            }
         }
     })
 }
@@ -670,7 +719,7 @@ pub fn doc_set_decor_range(
     if !valid {
         return Err("无法调整范围：两端必须属于同一父主题、同一侧".into());
     }
-    mutate(&state, |doc| { ops::set_decor_range(doc, &kind, &id, &start_id, &end_id); })
+    mutate_no_summary_sync(&state, |doc| { ops::set_decor_range(doc, &kind, &id, &start_id, &end_id); })
 }
 
 /// 样式面板 → 概要线型: brace shape / ink / thickness of one native 概要.

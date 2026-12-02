@@ -1,6 +1,7 @@
 //! 联系 / 概要 / 外框 and free-position dragging are real document operations
 //! that must show up in the computed layout and survive remove/rename.
-use xmind_core::{compute_layout, ops, Document};
+use serde_json::json;
+use xmind_core::{compute_layout, ops, Document, Topic};
 
 fn tree() -> (Document, String, String, String) {
     let mut doc = Document::new("中心主题");
@@ -279,4 +280,82 @@ fn range_handles_stay_within_one_side_of_the_map() {
     let widened = compute_layout(&doc).frames.into_iter().find(|f| f.id == summary).unwrap();
     assert_eq!((widened.start_id.as_str(), widened.end_id.as_str()),
         (run[0].as_str(), run[2].as_str()));
+}
+
+/// test5.xmind keeps its 概要 DD as a native `children.summary` topic plus a
+/// `summaries[]` row with a literal sibling index range `(6,10)`. Removing a
+/// topic *before* that range shifts the indices; the range must be rewritten
+/// or DD silently disappears from the layout even though it stays in the file.
+fn native_summary_doc() -> (Document, String, Vec<String>, String) {
+    let mut doc = Document::new("test5");
+    let titles = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b"];
+    let children: Vec<Topic> = titles.iter().enumerate().map(|(i, title)| {
+        let mut topic = Topic::new(*title);
+        topic.id = format!("child-{i}");
+        topic
+    }).collect();
+    let ids: Vec<String> = children.iter().map(|topic| topic.id.clone()).collect();
+
+    let mut dd = Topic::new("DD");
+    dd.id = "summary-dd".into();
+    let mut bb = Topic::new("BB");
+    bb.id = "branch-bb".into();
+    bb.children = children;
+    bb.summary.push(dd);
+    bb.extra.insert("summaries".into(), json!([{
+        "range": "(6,10)",
+        "topicId": "summary-dd",
+    }]));
+    doc.root_mut().children.clear();
+    doc.root_mut().children.push(bb);
+    (doc, "branch-bb".into(), ids, "summary-dd".into())
+}
+
+#[test]
+fn native_summary_range_follows_its_topics_after_a_delete() {
+    let (mut doc, bb, ids, dd) = native_summary_doc();
+    let ranges = ops::snapshot_summary_ranges(&doc);
+    assert!(ops::delete(&mut doc, &ids[0]));
+    ops::restore_summary_ranges(&mut doc, &ranges);
+
+    let list = ops::find(doc.root(), &bb).unwrap()
+        .extra.get("summaries").unwrap().as_array().unwrap();
+    assert_eq!(list[0]["range"], json!("(5,9)"));
+
+    let layout = compute_layout(&doc);
+    assert!(layout.nodes.iter().any(|node| node.id == dd), "DD must still render");
+    let frame = layout.frames.iter().find(|frame| frame.id == dd).unwrap();
+    assert_eq!(frame.start_id, ids[6]);
+    assert_eq!(frame.end_id, ids[10]);
+}
+
+#[test]
+fn deleting_the_summary_topic_drops_its_native_registration() {
+    let (mut doc, bb, _, dd) = native_summary_doc();
+    let ranges = ops::snapshot_summary_ranges(&doc);
+    assert!(ops::delete(&mut doc, &dd));
+    ops::restore_summary_ranges(&mut doc, &ranges);
+
+    let parent = ops::find(doc.root(), &bb).unwrap();
+    assert!(parent.extra.get("summaries").is_none());
+    assert!(parent.summary.is_empty());
+}
+
+#[test]
+fn deleting_the_last_covered_topic_shrinks_the_summary_over_the_rest() {
+    let (mut doc, bb, ids, dd) = native_summary_doc();
+    let ranges = ops::snapshot_summary_ranges(&doc);
+    // "b" is the last of 7,8,9,a,b summarised by DD.
+    assert!(ops::delete(&mut doc, &ids[10]));
+    ops::restore_summary_ranges(&mut doc, &ranges);
+
+    let list = ops::find(doc.root(), &bb).unwrap()
+        .extra.get("summaries").unwrap().as_array().unwrap();
+    assert_eq!(list[0]["range"], json!("(6,9)"));
+
+    let layout = compute_layout(&doc);
+    let frame = layout.frames.iter().find(|frame| frame.id == dd).unwrap();
+    assert_eq!(frame.start_id, ids[6]);
+    assert_eq!(frame.end_id, ids[9]);
+    assert!(layout.nodes.iter().any(|node| node.id == dd));
 }

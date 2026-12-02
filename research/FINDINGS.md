@@ -3857,3 +3857,33 @@ markerBorderLineColor: () => white
   居中 -35` 四条「失败」——那是 fixture 变了，不是渲染坏了。`git restore`
   还原成提交版本（中心 4 标记、分支无标记、两张贴纸）后 **51/51 全过**；
   新增的 `target/verify/marker-depth-probe.xmind` 才是多层标记探针。
+
+## 63. 原生概要范围随编辑校正、多选样式批量写入（v0.6.3）
+
+### 63.1 现象与根因
+
+- `examples/test5.xmind` 的 DD 是原生概要：`BB.children.summary` 里的主题 +
+  `BB.extra.summaries[]` 里 `range: "(6,10)"`（字面兄弟索引，覆盖 7/8/9/a/b）。
+  删除 1~5 任意一个后 `children` 从 11 项变 10 项，末端索引 10 越界；
+  `native_summary_range()` 里 `siblings.get(b)?` 返回 None，
+  `place_native_summaries()` 直接 `continue`，DD 既不画花括号也不画主题。
+  DD 仍在文档模型里，只是 layout 不再输出。
+- 只记住首尾 id 不够：删除末尾 b 后首端 7 存活、末端 b 消失，范围退化成
+  `(6,6)`，界面只剩 7。必须快照范围内**全部**覆盖主题 id。
+- 多选主题后在格式面板改填充色只有第一个生效：Inspector / TopicAttrs 都发
+  `setStyle(id, style)` 单 id IPC，App 的 `selectedIds` 没有参与样式写入。
+
+### 63.2 修复
+
+- `ops.rs` 新增 `SummaryRangeSnapshot`：编辑前把每条原生概要的字面索引换成
+  覆盖主题 id 列表；`restore_summary_ranges()` 在结构编辑后按存活 id 的当前
+  位置重写 `(a,b)`。末端删除收缩到剩余兄弟；覆盖主题全没了才清注册和概要
+  主题；概要主题自己被删则只清无效注册。
+- 所有常规结构编辑经 `mutate()` 自动快照/恢复；`doc_set_decor_range` 是用户
+  显式拖手柄，走 `mutate_no_summary_sync()`，避免把新范围恢复成旧范围。
+- 新增 `doc_set_style_many` / `doc_clear_style_many`，一次 mutation 写入全部
+  选中主题（一个 undo 步骤）。App 的 `setStyle` / `clearStyle` 仅在目标 id
+  属于多选区时切到批量命令，单选路径不变。
+- 回归：`crates/xmind-core/tests/decor.rs` 新增 3 条（前置删除、末尾删除、
+  删除概要自身）；`cargo test --workspace --locked`、`npx tsc --noEmit`、
+  `npm run build:app` 全通过。

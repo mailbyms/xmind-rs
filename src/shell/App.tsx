@@ -388,8 +388,23 @@ export default function App() {
         case 'setLabels': result = await api.setLabels(text('id'), (args.labels as string[]) ?? []); break;
         case 'toggleMarker': result = await api.toggleMarker(text('id'), text('marker')); break;
         case 'setMarkers': result = await api.setMarkers(text('id'), (args.markers as string[]) ?? []); break;
-        case 'setStyle': result = await api.setStyle(text('id'), (args.style as TopicStyle) ?? {}); break;
-        case 'clearStyle': result = await api.clearStyle(text('id')); break;
+        case 'setStyle': {
+          const id = text('id');
+          const style = (args.style as TopicStyle) ?? {};
+          const ids = selectedIds.length > 1 && selectedIds.includes(id) ? selectedIds : [id];
+          result = ids.length > 1
+            ? await api.setStyleMany(ids, style)
+            : await api.setStyle(ids[0], style);
+          break;
+        }
+        case 'clearStyle': {
+          const id = text('id');
+          const ids = selectedIds.length > 1 && selectedIds.includes(id) ? selectedIds : [id];
+          result = ids.length > 1
+            ? await api.clearStyleMany(ids)
+            : await api.clearStyle(ids[0]);
+          break;
+        }
         case 'setSide': result = await api.setSide(text('id'), (args.side as 'left' | 'right' | null) ?? null); break;
         case 'setImage': result = await api.setImage(text('id'), (args.resource as string | null) ?? null); break;
         case 'toggleFold': result = await api.toggleFold(text('id')); break;
@@ -431,7 +446,7 @@ export default function App() {
     } finally {
       setBusy(false);
     }
-  }, [commit, notify, select]);
+  }, [commit, notify, select, selectedIds]);
 
   // Live in-place edit: one IPC per keystroke, each returning a freshly laid
   // out snapshot so the topic box grows as the user types. Sequence numbers
