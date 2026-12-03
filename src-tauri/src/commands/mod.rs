@@ -5,6 +5,7 @@ use crate::state::{AppState, Snapshot};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use tauri::State;
 use xmind_core::{
     ops, Document, Layout, Side, SkeletonLayers, Structure, ThemeId, Topic, TopicStyle,
@@ -83,6 +84,9 @@ fn mutate_with_summary_sync<F>(state: &State<'_, AppState>, action: F, sync: boo
 where
     F: FnOnce(&mut Document),
 {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     state.begin_mutation();
     {
         let mut document = state.document.lock().unwrap();
@@ -112,6 +116,19 @@ where
     F: FnOnce(&mut Document),
 {
     mutate_with_summary_sync(state, action, false)
+}
+
+/// 折叠 / 切换画布属于导航，只读模式下仍可用（不改主题内容）。
+fn mutate_nav<F>(state: &State<'_, AppState>, action: F) -> Result<Snapshot, String>
+where
+    F: FnOnce(&mut Document),
+{
+    state.begin_mutation();
+    {
+        let mut document = state.document.lock().unwrap();
+        action(&mut document);
+    }
+    Ok(state.snapshot())
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +175,12 @@ pub fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
 }
 
 #[tauri::command]
+pub fn app_set_read_only(state: State<'_, AppState>, value: bool) -> Result<(), String> {
+    state.read_only.store(value, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn app_set_theme(state: State<'_, AppState>, theme: ThemeId) -> Result<Snapshot, String> {
     mutate(&state, |doc| {
         doc.theme = theme;
@@ -178,7 +201,7 @@ pub fn app_set_active_sheet(state: State<'_, AppState>, index: usize) -> Result<
     if index >= count {
         return Err("画布不存在".into());
     }
-    mutate(&state, |doc| doc.active_sheet = index)
+    mutate_nav(&state, |doc| doc.active_sheet = index)
 }
 
 #[tauri::command]
@@ -439,12 +462,12 @@ pub fn doc_outdent(state: State<'_, AppState>, id: String) -> Result<Snapshot, S
 
 #[tauri::command]
 pub fn doc_fold_all(state: State<'_, AppState>, folded: bool) -> Result<Snapshot, String> {
-    mutate(&state, |doc| { ops::set_fold_all(doc, folded); })
+    mutate_nav(&state, |doc| { ops::set_fold_all(doc, folded); })
 }
 
 #[tauri::command]
 pub fn doc_focus_branch(state: State<'_, AppState>, id: String) -> Result<Snapshot, String> {
-    mutate(&state, |doc| { ops::focus_branch(doc, &id); })
+    mutate_nav(&state, |doc| { ops::focus_branch(doc, &id); })
 }
 
 #[tauri::command]
@@ -472,11 +495,15 @@ pub fn doc_rename(state: State<'_, AppState>, id: String, title: String) -> Resu
 /// whole session still counts as one undo step; see `AppState::EditSession`.
 #[tauri::command]
 pub fn doc_edit_begin(state: State<'_, AppState>, id: String) {
+    if state.read_only.load(Ordering::Relaxed) { return; }
     state.live_edit_begin(&id);
 }
 
 #[tauri::command]
 pub fn doc_edit_text(state: State<'_, AppState>, id: String, title: String) -> Result<Snapshot, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     state.live_edit_text(&id, &title)
 }
 
@@ -484,6 +511,9 @@ pub fn doc_edit_text(state: State<'_, AppState>, id: String, title: String) -> R
 pub fn doc_edit_end(
     state: State<'_, AppState>, id: String, title: Option<String>, cancel: bool,
 ) -> Result<Snapshot, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     state.live_edit_end(&id, title.as_deref(), cancel)
 }
 
@@ -638,12 +668,12 @@ pub fn doc_set_image(state: State<'_, AppState>, id: String, resource: Option<St
 
 #[tauri::command]
 pub fn doc_toggle_fold(state: State<'_, AppState>, id: String) -> Result<Snapshot, String> {
-    mutate(&state, |doc| { ops::toggle_fold(doc, &id); })
+    mutate_nav(&state, |doc| { ops::toggle_fold(doc, &id); })
 }
 
 #[tauri::command]
 pub fn doc_set_fold(state: State<'_, AppState>, id: String, folded: bool) -> Result<Snapshot, String> {
-    mutate(&state, |doc| { ops::set_fold(doc, &id, folded); })
+    mutate_nav(&state, |doc| { ops::set_fold(doc, &id, folded); })
 }
 
 #[tauri::command]
@@ -845,6 +875,9 @@ pub fn doc_rename_sheet(state: State<'_, AppState>, index: usize, title: String)
 
 #[tauri::command]
 pub fn doc_undo(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     let previous = state.undo.lock().unwrap().pop();
     if let Some(previous) = previous {
         let current = state.document.lock().unwrap().clone();
@@ -857,6 +890,9 @@ pub fn doc_undo(state: State<'_, AppState>) -> Result<Snapshot, String> {
 
 #[tauri::command]
 pub fn doc_redo(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     let next = state.redo.lock().unwrap().pop();
     if let Some(next) = next {
         let current = state.document.lock().unwrap().clone();
@@ -882,6 +918,9 @@ pub struct ResourceDto {
 
 #[tauri::command]
 pub fn resource_put(state: State<'_, AppState>, data: String, hint: String) -> Result<ResourceDto, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     let bytes = xmind_resources::decode_base64(&data).map_err(|e| e.to_string())?;
     let meta = state.resources.put(&bytes, &hint).map_err(|e| e.to_string())?;
     Ok(ResourceDto {
@@ -939,6 +978,9 @@ pub async fn ai_expand(
     instruction: String,
     count: usize,
 ) -> Result<Snapshot, String> {
+    if state.read_only.load(Ordering::Relaxed) {
+        return Err("只读模式下不能修改内容".into());
+    }
     let (title, context) = {
         let document = state.document.lock().unwrap();
         let title = ops::find(document.root(), &topic_id)

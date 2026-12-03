@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
-import { api, type Action } from '../lib/api';
+import { api, setReadOnly, type Action } from '../lib/api';
 import { addMarkerExclusive, MARKERS } from '../lib/markers';
 import type { MapCanvasHandle } from '../editor/MapCanvas';
 import type { AppInfo, DecorSelection, Document, Snapshot, Structure, Topic, TopicStyle, LiveEditPhase } from '../lib/types';
@@ -34,7 +34,7 @@ type MarkerChipTarget = { topicId: string; marker: string; x: number; y: number 
 
 type IconName =
   | 'menu' | 'undo' | 'redo' | 'topic' | 'subtopic' | 'relation' | 'summary' | 'boundary'
-  | 'marker' | 'insert' | 'format'
+  | 'marker' | 'insert' | 'format' | 'readonly'
   | 'min' | 'max' | 'close';
 
 /** 20x20 line icons matching the weight of XMind's own toolbar glyphs. */
@@ -58,6 +58,7 @@ function Icon({ name }: { name: IconName }) {
     case 'marker': return svg(<><path d="M6 16.5V4.2c2.2-1.3 4.2 1.3 6.4 0v6.2c-2.2 1.3-4.2-1.3-6.4 0" /></>);
     case 'insert': return svg(<><rect x="3.4" y="3.4" width="13.2" height="13.2" rx="2" strokeDasharray="2.2 2" /><path d="M10 7v6M7 10h6" /></>);
     case 'format': return svg(<><rect x="2.8" y="3.4" width="6" height="6" rx="1.4" /><path d="M12 3.4h5.2M12 6.4h5.2M2.8 12.4h6M2.8 15.4h6" /><rect x="12" y="10.6" width="5.2" height="6" rx="1.4" /><path d="M3.6 9.4v5.6" strokeWidth="1.2" /></>);
+    case 'readonly': return svg(<><path d="M2.4 10s2.7-4.4 7.6-4.4S17.6 10 17.6 10s-2.7 4.4-7.6 4.4S2.4 10 2.4 10Z" /><circle cx="10" cy="10" r="2" /></>);
     case 'min': return svg(<path d="M4 10h12" />, 16);
     case 'max': return svg(<rect x="4" y="4" width="12" height="12" rx="1.4" />, 16);
     case 'close': return svg(<path d="M5 5l10 10M15 5L5 15" />, 16);
@@ -78,6 +79,20 @@ function collectIds(document: Document): string[] {
 
 /** XMind's zoom ladder, in the order it appears in the status bar menu. */
 const ZOOM_STEPS = [500, 400, 300, 200, 150, 120, 100, 80, 50, 20, 10];
+
+/** Shell actions that stay usable in 只读模式. Everything else is a write. */
+const READ_ONLY_ACTIONS = new Set([
+  'open', 'recent.open', 'save', 'saveAs', 'export.md', 'export.opml',
+  'export.png', 'export.pdf', 'branch.export.png', 'branch.export.svg',
+  'branch.export.pdf', 'branch.export.md', 'branch.print',
+  'file.notice', 'help.notice', 'help.shortcuts', 'help.about', 'window.close',
+  'edit.copy', 'edit.copyStyle', 'edit.selectAll', 'edit.goCenter',
+  'edit.fold', 'edit.unfoldAll',
+  'view.map', 'view.outline', 'view.zoomIn', 'view.zoomOut', 'view.zoomReset',
+  'view.fit', 'view.focusBranch', 'view.panel.style', 'view.panel.canvas',
+  'view.panel.skeleton', 'view.panel.palette', 'view.toolbar.icons', 'view.toolbar.labels',
+  'image.copy', 'insert.notice', 'readonly',
+]);
 
 function findTopicById(document: Document, id: string | null): Topic | null {
   if (!id) return null;
@@ -181,6 +196,12 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<'style' | 'canvas' | null>(null);
   const [panelPop, setPanelPop] = useState<string | null>(null);
   const [toolbarLabels, setToolbarLabels] = useState(true);
+  /** 只读模式：画布可任意拖拽平移、主题可选中，但所有写操作被拒绝。 */
+  const [readOnly, setReadOnlyState] = useState(() => {
+    try { return localStorage.getItem('xmind-rs:readOnly') === '1'; } catch { return false; }
+  });
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   /** 拷贝样式 / 粘贴样式 and the text clipboard live in the renderer. */
   const styleClipboard = useRef<TopicStyle | null>(null);
   const textClipboard = useRef<string>('');
@@ -207,6 +228,28 @@ export default function App() {
     snapshotRef.current = value;
     setSnapshot(value);
   }, []);
+
+  // One flag in the IPC layer guards every write path (panels included).
+  useEffect(() => {
+    setReadOnly(readOnly);
+    try { localStorage.setItem('xmind-rs:readOnly', readOnly ? '1' : '0'); } catch { /* private mode */ }
+  }, [readOnly]);
+
+  const toggleReadOnly = useCallback(() => {
+    const next = !readOnlyRef.current;
+    readOnlyRef.current = next;
+    setReadOnlyState(next);
+    notify(next ? '已进入只读模式：可拖拽画布、选中主题，不能修改内容' : '已退出只读模式');
+    if (next) {
+      setToolbarPop(null);
+      setTopicEditor(null);
+      setLabelEditor(null);
+      setRenameTarget(null);
+      setLinkFrom(null);
+      setHrefFrom(null);
+      setContextMenu(null);
+    }
+  }, [notify]);
 
   /* Undo / delete / sheet switch can remove topics that were still selected in
      the previous state; XMind never keeps a selection it cannot draw, so drop
@@ -441,7 +484,8 @@ export default function App() {
       }
       return result;
     } catch (error) {
-      notify(`操作失败：${String(error)}`);
+      const message = String(error);
+      notify(message.includes('只读模式') ? message : `操作失败：${message}`);
       return null;
     } finally {
       setBusy(false);
@@ -528,6 +572,7 @@ export default function App() {
   // 联系 is a two-click gesture: pick the first topic (toolbar / shortcut),
   // then click the second one on the canvas. Escape aborts.
   const startLink = useCallback(() => {
+    if (readOnlyRef.current) { notify('只读模式下不能修改内容'); return; }
     if (!selected) { notify('请先选中一个主题作为联系的起点'); return; }
     setLinkFrom(selected);
     setHrefFrom(null);
@@ -555,6 +600,7 @@ export default function App() {
   }, [hrefFrom, finishLink, run, notify]);
 
   const addRange = useCallback((kind: 'summary' | 'boundary') => {
+    if (readOnlyRef.current) { notify('只读模式下不能修改内容'); return; }
     if (!selected) { notify('请先选中一个主题'); return; }
     const title = kind === 'summary' ? '概要' : '外框';
     const range = selectionRange();
@@ -583,6 +629,7 @@ export default function App() {
 
   /** Double clicking a 联系 / 外框 opens an in-app edit box. */
   const renameDecor = useCallback((selection: DecorSelection, current: string) => {
+    if (readOnlyRef.current) { notify('只读模式下不能修改内容'); return; }
     setRenameTarget({
       kind: selection.kind,
       id: selection.id,
@@ -590,7 +637,7 @@ export default function App() {
       label: selection.kind === 'relation' ? '联系文字' : '外框标题',
     });
     setRenameDraft(current);
-  }, []);
+  }, [notify]);
 
   const submitRename = useCallback(async () => {
     const target = renameTarget;
@@ -724,6 +771,10 @@ export default function App() {
   /** Every menu row (main menu, canvas menu, topic menu) lands here. */
   const handleMenuAction = useCallback((entry: MenuItem) => {
     const action = entry.action ?? '';
+    if (readOnlyRef.current && action && !READ_ONLY_ACTIONS.has(action)) {
+      notify('只读模式下不能修改内容');
+      return;
+    }
     const payload = entry.payload ?? {};
     const current = snapshotRef.current;
     const rootId = current?.document.sheets[current.document.activeSheet].root.id ?? null;
@@ -999,7 +1050,14 @@ export default function App() {
       const alt = event.altKey;
       const shift = event.shiftKey;
       const key = event.key.toLowerCase();
-      const fire = (action: string) => { event.preventDefault(); doAction(action); };
+      const fire = (action: string) => {
+        event.preventDefault();
+        if (readOnlyRef.current && action && !READ_ONLY_ACTIONS.has(action)) {
+          notify('只读模式下不能修改内容');
+          return;
+        }
+        doAction(action);
+      };
       const cmd = (action: string) => { event.preventDefault(); void run(action, { id: selected }); };
 
       if (event.key === 'Escape') {
@@ -1163,6 +1221,7 @@ export default function App() {
   const openLabelEditor = (
     id: string, index: number, rect: { left: number; top: number; bottom: number },
   ) => {
+    if (readOnlyRef.current) return;
     const topic = snapshot ? findTopicById(snapshot.document, id) : null;
     setToolbarPop(null);
     setTopicEditor(null);
@@ -1240,6 +1299,7 @@ export default function App() {
   /** Clicking one marker chip opens the shipped same-group popover.  A second
    *  click on the same chip toggles it shut (FINDINGS §48). */
   const openMarkerPop = useCallback((topicId: string, marker: string, anchor: { x: number; y: number }) => {
+    if (readOnlyRef.current) return;
     setSelectedImage(null);
     setContextMenu(null);
     setMarkerChipPop((current) => current?.topicId === topicId && current.marker === marker
@@ -1270,7 +1330,7 @@ export default function App() {
     setMarkerChipPop(null);
     const current = snapshotRef.current;
     const rootId = current?.document.sheets[current.document.activeSheet].root.id;
-    setContextMenu({ x, y, items: buildImageMenu(topicId, topicId === rootId) });
+    setContextMenu({ x, y, items: buildImageMenu(topicId, topicId === rootId, readOnlyRef.current) });
   }, []);
 
   useEffect(() => {
@@ -1383,8 +1443,9 @@ export default function App() {
       hasImage: Boolean(topic?.image),
       isFloating: Boolean(node && node.depth > 0 && !node.parentId),
       recent: snapshot?.recent ?? [],
+      readOnly,
     };
-  }, [snapshot, selected, selectedIds, viewMode, toolbarLabels, saving]);
+  }, [snapshot, selected, selectedIds, viewMode, toolbarLabels, saving, readOnly]);
 
   /** MapCanvas reports right clicks; which menu appears depends on the target. */
   const openContextMenu = useCallback((x: number, y: number, topicId: string | null) => {
@@ -1410,7 +1471,7 @@ export default function App() {
   }, [menuContext, selected, selectedIds, select, snapshot]);
 
   return (
-    <div className={`app${toolbarLabels ? '' : ' icons-only'}`}>
+    <div className={`app${toolbarLabels ? '' : ' icons-only'}${readOnly ? ' read-only' : ''}`}>
       {renameTarget && (
         <div className="modal-backdrop" onPointerDown={() => setRenameTarget(null)}>
           <div className="rename-dialog" onPointerDown={(event) => event.stopPropagation()}>
@@ -1460,33 +1521,33 @@ export default function App() {
 
           <div className="tool-group">
             <div className="tool-item">
-              <button title="插入同级主题（Enter）" disabled={!selected}
+              <button title="插入同级主题（Enter）" disabled={readOnly || !selected}
                 onClick={() => selected && void run('addSibling', { id: selected })}><Icon name="topic" /></button>
               <span className="tool-label">主题</span>
             </div>
             <div className="tool-item">
-              <button title="插入子主题（Tab）" disabled={!selected}
+              <button title="插入子主题（Tab）" disabled={readOnly || !selected}
                 onClick={() => selected && void run('addChild', { id: selected })}><Icon name="subtopic" /></button>
               <span className="tool-label">子主题</span>
             </div>
             <div className="tool-item">
-              <button title="联系（Ctrl Shift R）" disabled={!selected}
+              <button title="联系（Ctrl Shift R）" disabled={readOnly || !selected}
                 className={linkFrom ? 'on' : ''} onClick={startLink}><Icon name="relation" /></button>
               <span className="tool-label">联系</span>
             </div>
             <div className="tool-item">
-              <button title="概要" disabled={!selected}
+              <button title="概要" disabled={readOnly || !selected}
                 onClick={() => addRange('summary')}><Icon name="summary" /></button>
               <span className="tool-label">概要</span>
             </div>
             <div className="tool-item">
-              <button title="外框（Ctrl Shift B）" disabled={!selected}
+              <button title="外框（Ctrl Shift B）" disabled={readOnly || !selected}
                 onClick={() => addRange('boundary')}><Icon name="boundary" /></button>
               <span className="tool-label">外框</span>
             </div>
             <div className={`tool-item${toolbarPop === 'marker' ? ' on' : ''}`}>
               <button title="标记（为选中主题添加标记）" data-tool-pop="marker"
-                disabled={!selected}
+                disabled={readOnly || !selected}
                 onClick={() => toggleToolPop('marker')}><Icon name="marker" /></button>
               <span className="tool-label">标记</span>
               {toolbarPop === 'marker' && (
@@ -1498,6 +1559,7 @@ export default function App() {
             </div>
             <div className={`tool-item wide${toolbarPop === 'insert' ? ' on' : ''}`}>
               <button title="插入其他元素" data-tool-pop="insert"
+                disabled={readOnly}
                 onClick={() => toggleToolPop('insert')}>
                 <Icon name="insert" />
               </button>
@@ -1511,6 +1573,16 @@ export default function App() {
           <div className="tool-flex end" />
 
           <div className="tool-group">
+            <div className={`tool-item${readOnly ? ' on' : ''}`}>
+              <button
+                title={readOnly
+                  ? '退出只读模式（只读时可在画布任意位置拖拽平移）'
+                  : '进入只读模式（禁止修改内容，画布可拖拽平移）'}
+                onClick={toggleReadOnly}>
+                <Icon name="readonly" />
+              </button>
+              <span className="tool-label">只读</span>
+            </div>
             <div className={`tool-item${panel === 'format' ? ' on' : ''}`}>
               <button title="显示或隐藏样式及格式设置" onClick={() => togglePanel('format')}>
                 <Icon name="format" />
@@ -1601,6 +1673,7 @@ export default function App() {
               ) : (
                 <Suspense fallback={loading}>
                   <MapCanvas ref={canvasRef} layout={snapshot.layout}
+                    readOnly={readOnly}
                     selected={selected} selectedIds={selectedIds}
                     fitKey={fitKey} onSelect={onSelect} onSelectMany={(ids) => select(null, ids)}
                     onAction={run} onLiveEdit={liveEdit} onContextMenu={openContextMenu}
@@ -1611,6 +1684,7 @@ export default function App() {
                     onImageContextMenu={openImageContextMenu}
                     onScale={setScale} onViewChange={setCanvasView}
                     onOpenNote={(id) => {
+                      if (readOnlyRef.current) { notify('只读模式下不能修改内容'); return; }
                       const topic = snapshot ? findTopicById(snapshot.document, id) : null;
                       select(id);
                       setToolbarPop(null);
@@ -1740,6 +1814,9 @@ export default function App() {
               </button>
 
               <span className="sb-divider" />
+
+              {readOnly && <span className="sb-readonly"
+                title="只读模式：可在画布任意位置拖拽平移，不能修改内容">只读</span>}
 
               <span className="sb-version"
                 title={versionLabel ? `XMind RS ${versionLabel}` : 'XMind RS'}>

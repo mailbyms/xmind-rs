@@ -32,9 +32,37 @@ export interface MenuContext {
   hasImage: boolean;
   isFloating: boolean;
   recent: string[];
+  /** 只读模式：写操作行全部置灰，仅保留查看 / 导航 / 导出。 */
+  readOnly?: boolean;
 }
 
 const D = (extra: Partial<MenuItem> = {}) => ({ disabled: true, ...extra });
+
+/** 只读模式下仍然可用的菜单动作；其余带 action 的行一律置灰。 */
+const READ_ONLY_OK = new Set([
+  'open', 'recent.open', 'save', 'saveAs', 'recent.clear', 'window.close',
+  'export.md', 'export.opml', 'export.png', 'export.pdf',
+  'branch.export.png', 'branch.export.svg', 'branch.export.pdf', 'branch.export.md',
+  'branch.print', 'file.notice', 'help.notice', 'help.shortcuts', 'help.about',
+  'edit.copy', 'edit.copyStyle', 'edit.selectAll', 'edit.goCenter',
+  'edit.fold', 'edit.unfoldAll',
+  'view.map', 'view.outline', 'view.zoomIn', 'view.zoomOut', 'view.zoomReset',
+  'view.fit', 'view.focusBranch', 'view.panel.style', 'view.panel.canvas',
+  'view.panel.skeleton', 'view.panel.palette', 'view.toolbar.icons', 'view.toolbar.labels',
+  'image.copy', 'insert.notice', 'readonly',
+]);
+
+function readOnlyGate(items: MenuItem[], on: boolean): MenuItem[] {
+  if (!on) return items;
+  return items.map((entry) => {
+    const submenu = entry.submenu ? readOnlyGate(entry.submenu, on) : undefined;
+    return {
+      ...entry,
+      ...(submenu ? { submenu } : {}),
+      ...(entry.action && !READ_ONLY_OK.has(entry.action) ? { disabled: true } : {}),
+    };
+  });
+}
 
 /** 插入 submenu that both the main menu and a topic's context menu share. */
 function insertElements(ctx: MenuContext): MenuItem[] {
@@ -256,7 +284,7 @@ function helpSubmenu(): MenuItem[] {
 
 /** Hamburger menu — the application menu of the shipped Windows build. */
 export function buildMainMenu(ctx: MenuContext): MenuItem[] {
-  return [
+  return readOnlyGate([
     item('m.undo', '撤销', { shortcut: 'Ctrl+Z', action: 'undo', disabled: !ctx.canUndo }),
     item('m.redo', '重做', { shortcut: 'Ctrl+Y', action: 'redo', disabled: !ctx.canRedo }),
     sep('m.sep1'),
@@ -295,12 +323,12 @@ export function buildMainMenu(ctx: MenuContext): MenuItem[] {
     }),
     item('m.view', '查看', { submenu: viewSubmenu(ctx) }),
     item('m.help', '帮助', { submenu: helpSubmenu() }),
-  ];
+  ], Boolean(ctx.readOnly));
 }
 
 /** Right click on bare canvas. */
 export function buildCanvasMenu(ctx: MenuContext): MenuItem[] {
-  return [
+  return readOnlyGate([
     item('c.paste', '粘贴', { shortcut: 'Ctrl+V', action: 'edit.paste' }),
     sep('c.sep1'),
     item('c.floating', '插入自由主题', { action: 'insert.floating' }),
@@ -310,7 +338,7 @@ export function buildCanvasMenu(ctx: MenuContext): MenuItem[] {
     sep('c.sep3'),
     item('c.center', '前往中心主题', { shortcut: 'Ctrl+R', action: 'edit.goCenter' }),
     item('c.all', '全选', { shortcut: 'Ctrl+A', action: 'edit.selectAll' }),
-  ];
+  ], Boolean(ctx.readOnly));
 }
 
 /** Right click on a topic (central topic has a shorter variant). */
@@ -369,7 +397,7 @@ export function buildTopicMenu(ctx: MenuContext): MenuItem[] {
       item('t.resetPos', '重设位置', { action: 'edit.resetPosition', disabled: !ctx.isFloating }),
     );
   }
-  return rows;
+  return readOnlyGate(rows, Boolean(ctx.readOnly));
 }
 
 /**
@@ -378,9 +406,9 @@ export function buildTopicMenu(ctx: MenuContext): MenuItem[] {
  * menu.  The shipped build uses an Electron native menu (invisible to CDP),
  * so only rows backed by a real local action are listed here (FINDINGS §48).
  */
-export function buildImageMenu(topicId: string, isRoot: boolean): MenuItem[] {
+export function buildImageMenu(topicId: string, isRoot: boolean, readOnly = false): MenuItem[] {
   const p = { id: topicId };
-  return [
+  return readOnlyGate([
     item('im.replace', '替换图片', {
       submenu: [
         item('im.replace.file', '本地图片…', { shortcut: 'Ctrl+Shift+I', action: 'image.replaceFile', payload: p }),
@@ -398,7 +426,7 @@ export function buildImageMenu(topicId: string, isRoot: boolean): MenuItem[] {
     item('im.removeTopic', '删除主题', {
       action: 'edit.deleteSingle', payload: p, disabled: isRoot,
     }),
-  ];
+  ], readOnly);
 }
 
 /** Shortcut list shown by 帮助 > 快捷键命令. */

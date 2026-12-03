@@ -151,13 +151,13 @@ button { cursor: pointer; }
 .tool-flex { flex: 1 1 0; min-width: 8px; }
 /* The main cluster sits midway between the document name on the left and the
    样式 tab on the right.  Both voids share the leftover space; the right void
-   takes an extra `titlebar-left.width / 2 - 37px` so the midpoint follows the
-   file name's actual length (37px = 格式 group + tool gap - name's half inset).
-   App.tsx keeps --title-left-w in sync via ResizeObserver.  The trailing 格式
-   group stays pinned where it was. */
+   takes an extra `titlebar-left.width / 2 - 82px` so the midpoint follows the
+   file name's actual length (82px = 格式 + 只读 groups + tool gap - name's
+   half inset; the 48px 只读 toggle adds 16px to the flex split). App.tsx keeps
+   --title-left-w in sync via ResizeObserver. */
 .tool-flex.end {
   flex: 1 1 0; min-width: 8px;
-  margin-left: calc(var(--title-left-w, 184px) / 2 - 37px);
+  margin-left: calc(var(--title-left-w, 184px) / 2 - 82px);
 }
 
 .tool-item {
@@ -425,6 +425,19 @@ textarea.tie-input { min-height: 88px; line-height: 1.5; }
 .decor-frame.selected > path:first-child,
 .decor-link.selected > path:first-child { filter: drop-shadow(0 0 3px var(--accent)); }
 .canvas.link-pick .node { cursor: crosshair; }
+/* 只读模式 = 抓手工具：节点、标记、贴纸、范围手柄上都保持 grab/grabbing，
+   避免子元素自己的 cursor 把「整块画布可拖」的暗示打断。 */
+.canvas.read-only,
+.canvas.read-only .node,
+.canvas.read-only .node *,
+.canvas.read-only .decor-hit,
+.canvas.read-only .summary-handle,
+.canvas.read-only .link-dot { cursor: grab; }
+.canvas.read-only.panning,
+.canvas.read-only.panning .node,
+.canvas.read-only.panning .node *,
+.canvas.read-only.panning .decor-hit,
+.canvas.read-only.panning .summary-handle { cursor: grabbing; }
 
 /* In-app rename box for 联系 / 外框 (WebView2 has no reliable prompt()). */
 .modal-backdrop {
@@ -1156,6 +1169,20 @@ textarea.tie-input { min-height: 88px; line-height: 1.5; }
   padding: 0 4px 0 8px; font-size: 12px; font-weight: 500;
   line-height: 21px; color: var(--text-faint); white-space: nowrap;
   user-select: none;
+}
+.sb-readonly {
+  padding: 0 7px; font-size: 12px; line-height: 20px; white-space: nowrap;
+  color: var(--accent); background: rgba(46, 189, 255, .12);
+  border-radius: 4px; user-select: none;
+}
+/* Panels stay viewable in 只读模式, with a clear hint that writes are off. */
+.app.read-only .fp::before,
+.app.read-only .panel::before {
+  content: '只读模式 · 内容与格式不可修改';
+  display: block; flex: none; padding: 7px 10px;
+  font-size: 12px; color: var(--accent);
+  background: rgba(46, 189, 255, .1);
+  border-bottom: 1px solid rgba(46, 189, 255, .2);
 }
 
 /* Zoom ladder popover: anchored above the tile, right-aligned to it. */

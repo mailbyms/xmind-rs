@@ -3887,3 +3887,40 @@ markerBorderLineColor: () => white
 - 回归：`crates/xmind-core/tests/decor.rs` 新增 3 条（前置删除、末尾删除、
   删除概要自身）；`cargo test --workspace --locked`、`npx tsc --noEmit`、
   `npm run build:app` 全通过。
+
+## 64. 只读模式（抓手画布 + 双层写入拦截）
+
+### 64.1 交互
+- 顶部工具栏「格式」右侧新增只读切换按钮（眼睛图标），偏好存
+  `localStorage['xmind-rs:readOnly']`，状态栏显示「只读」徽标，面板顶部显示
+  「只读模式 · 内容与格式不可修改」。
+- `MapCanvas` 收到 `readOnly` 后，`onPointerDown` 在**任意位置**（含节点、
+  标记、贴纸、概要手柄）都进入平移分支：4px 阈值后才进入 grabbing，
+  且刻意不调用 `setPointerCapture`，抬起后的 click 仍落到原节点，
+  所以主题仍可选中（Ctrl/Shift 多选也可）、折叠与链接跳转照常工作。
+- 节点拖拽、概要范围拖、框选、双击改名、标记/标签/笔记编辑入口均关闭；
+  CSS 把 `.canvas.read-only` 及所有子元素光标统一为 grab/grabbing。
+
+### 64.2 双层拦截
+- 前端：`src/lib/api.ts` 的 `call()` 是所有 IPC 的唯一入口，只读白名单只放
+  读取 / 导航 / 导出 / 折叠命令，其余 Promise.reject('只读模式下不能修改内容')。
+- 后端：`AppState.read_only: AtomicBool` + `app_set_read_only` 命令；
+  `mutate_with_summary_sync()` 直接拒绝写入，`doc_undo/redo`、live edit、
+  `resource_put`、`ai_expand` 单独守卫。折叠 / focusBranch / 切换画布走
+  `mutate_nav()` 绕过守卫，属于查看导航。
+- 菜单：`MenuContext.readOnly` + `readOnlyGate()` 递归置灰所有写操作行；
+  `handleMenuAction` 与键盘 `fire()` 再做一次动作白名单校验。
+
+### 64.3 回归
+- `scripts/check-readonly.mjs`（CDP 9223，examples/test5.xmind）14/14：
+  切换按钮 / 持久化 / 状态栏 / grab-grabbing 光标 / 工具栏禁用 / 面板提示 /
+  节点上拖拽平移 / 仍可选中主题 / 写 IPC 直接 invoke 也被后端拒绝 /
+  折叠可用 / 主工具组居中偏移 0.7px / 退出恢复编辑。
+- `cargo test --workspace --locked`、`npx tsc --noEmit`、`npm run build:app` 全通过。
+
+### 64.4 工具栏按钮顺序（v0.6.4）
+- 用户要求只读与格式换位：顶部工具栏右侧现为「只读」在左、「格式」在右。
+  仅交换 `App.tsx` 中两个 `.tool-item` JSX 块；CSS 无 first/last-child 依赖，
+  `.tool-flex.end` 的居中偏移按两组总宽度计算，不受顺序影响。
+- CDP 实测顺序 `["只读","格式"]`，主工具组居中偏移仍为 0.7px，
+  `scripts/check-readonly.mjs` 14/14 通过。

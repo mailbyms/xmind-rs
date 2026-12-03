@@ -39,6 +39,7 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::app_set_read_only,
             commands::app_set_theme,
             commands::app_set_active_sheet,
             commands::app_clear_recent,

@@ -4,7 +4,37 @@ import type {
   Structure, ThemeId, TopicStyle, Side,
 } from './types';
 
-const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+/**
+ * 只读模式闸门。所有 IPC 都经过 `call`，所以这里是唯一且最可靠的写入拦截点：
+ * 画布、工具栏、右键菜单、格式面板、AI 面板都绕不过它。
+ * 白名单只放读取 / 导航 / 导出 / 折叠命令；其余一律拒绝。
+ */
+let readOnly = false;
+
+const READ_ONLY_ALLOW = new Set([
+  'app_info', 'app_log', 'app_set_active_sheet',
+  'doc_open', 'doc_save', 'doc_save_recovery', 'doc_export', 'doc_export_branch',
+  'doc_branch_svg', 'doc_write_bytes', 'doc_layout',
+  'doc_focus_branch', 'doc_toggle_fold', 'doc_set_fold', 'doc_fold_all',
+  'resource_data', 'ai_status', 'ai_get_config', 'ai_chat',
+]);
+
+export function setReadOnly(value: boolean): void {
+  readOnly = value;
+  // 后端兜底：即使有代码绕过上面的 JS 闸门直接 invoke，也改不了文档。
+  void invoke('app_set_read_only', { value }).catch(() => undefined);
+}
+
+export function isReadOnly(): boolean {
+  return readOnly;
+}
+
+const call = <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+  if (readOnly && !READ_ONLY_ALLOW.has(cmd)) {
+    return Promise.reject(new Error('只读模式下不能修改内容'));
+  }
+  return invoke<T>(cmd, args);
+};
 
 export const api = {
   info: () => call<AppInfo>('app_info'),

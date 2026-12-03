@@ -72,6 +72,8 @@ pub struct AppState {
     pub document: Mutex<Document>,
     pub current_path: Mutex<Option<PathBuf>>,
     pub dirty: AtomicBool,
+    /** 只读模式：后端兜底拦截所有文档写入，前端绕过 IPC 封装也改不动。 */
+    pub read_only: AtomicBool,
     pub undo: Mutex<Vec<Document>>,
     pub redo: Mutex<Vec<Document>>,
     /// `Some` while a topic label is being edited in place.
@@ -112,6 +114,7 @@ impl AppState {
             document: Mutex::new(document),
             current_path: Mutex::new(None),
             dirty: AtomicBool::new(false),
+            read_only: AtomicBool::new(false),
             undo: Mutex::new(Vec::new()),
             redo: Mutex::new(Vec::new()),
             edit: Mutex::new(None),

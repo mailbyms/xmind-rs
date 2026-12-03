@@ -18,6 +18,8 @@ export interface MapCanvasHandle {
 
 interface Props {
   layout: Layout;
+  /** 只读模式：左键在任意位置拖拽平移，节点仍可选中，但不接受任何编辑手势。 */
+  readOnly?: boolean;
   selected: string | null;
   /** All box-selected / Ctrl-clicked topics (XMind's multi-selection). */
   selectedIds: string[];
@@ -367,7 +369,7 @@ function hatchPattern(node: LaidOutNode): { id: string; el: React.ReactNode } | 
 
 /** Heavy renderer: loaded as its own chunk, never part of the startup bundle. */
 const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
-  { layout, selected, selectedIds, fitKey, onSelect, onSelectMany, onContextMenu,
+  { layout, readOnly = false, selected, selectedIds, fitKey, onSelect, onSelectMany, onContextMenu,
     onAction, onLiveEdit, onScale, onViewChange, onOpenNote, onLabelClick,
     linkPick, onLinkTarget, selectedDecor, onDecorSelect, onDecorRename, onDecorRange,
     onMarkerClick, activeMarker, selectedImage, onImageSelect, onImageContextMenu }, ref,
@@ -545,13 +547,14 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
      snapshot widens the box (and shifts its siblings) while the editor stays
      focused. One session = one undo step; Escape rolls the document back. */
   const startEdit = useCallback((node: LaidOutNode) => {
+    if (readOnly) return;
     draftRef.current = node.title;
     editIdRef.current = node.id;
     editActive.current = true;
     setDraft(node.title);
     setEditing(node.id);
     void onLiveEdit('begin', node.id, null);
-  }, [onLiveEdit]);
+  }, [onLiveEdit, readOnly]);
   startEditRef.current = startEdit;
 
   const finishEdit = useCallback((node: LaidOutNode, mode: 'commit' | 'cancel') => {
@@ -570,7 +573,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
      would-be slot; the top and bottom quarter of a topic mean "insert as a
      sibling before / after it" instead. */
   const beginNodeDrag = (event: ReactPointerEvent<HTMLDivElement>, node: LaidOutNode) => {
-    if (event.button !== 0 || node.depth === 0 || editing === node.id) return;
+    if (readOnly || event.button !== 0 || node.depth === 0 || editing === node.id) return;
     // Ctrl / Shift + click is additive selection, not a drag: pointer capture
     // would retarget the click away from the node (same bug as the fold badge).
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -681,6 +684,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   const beginRangeDrag = (
     event: ReactPointerEvent<SVGGElement>, frame: Frame, end: 'start' | 'end',
   ) => {
+    if (readOnly) return;
     event.preventDefault();
     event.stopPropagation();
     const host = containerRef.current;
@@ -738,6 +742,37 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // 只读模式 = Photoshop 的抓手工具：任意位置（含节点、标记、贴纸）左键
+    // 拖拽都平移画布。不设置 pointer capture，抬起后 click 仍能落到原节点，
+    // 这样仍然可以选中主题、点折叠按钮和跳转链接。
+    if (readOnly) {
+      if (event.button !== 0 && event.button !== 1) return;
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startTx = view.tx;
+      const startTy = view.ty;
+      let moved = false;
+      const move = (native: PointerEvent) => {
+        if (!moved && Math.hypot(native.clientX - startX, native.clientY - startY) < 4) return;
+        moved = true;
+        setDragging(true);
+        setView((current) => ({
+          ...current,
+          tx: startTx + native.clientX - startX,
+          ty: startTy + native.clientY - startY,
+        }));
+      };
+      const finish = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        if (moved) setDragging(false);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      return;
+    }
     const target = event.target as Element;
     if (target.closest('.node')) return;
     // Panning uses pointer capture, which would retarget the following click
@@ -818,6 +853,11 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   };
 
   const onPointerUp = () => { panStart.current = null; setDragging(false); };
+
+  /** 编辑态阻止冒泡以免触发框选；只读态必须放行，抓手才能接收拖拽。 */
+  const stopForEdit = (event: ReactPointerEvent<Element>) => {
+    if (!readOnly) event.stopPropagation();
+  };
 
   /* XMind treats the canvas as an infinite plane: both scrollbars are always
      present and always usable, at any zoom level. Model a virtual "world" that
@@ -967,7 +1007,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   return (
     <div
       ref={containerRef}
-      className={`canvas${dragging ? ' panning' : ''}${linkPick ? ' link-pick' : ''}${spacePan ? ' space-pan' : ''}`}
+      className={`canvas${dragging ? ' panning' : ''}${linkPick ? ' link-pick' : ''}${spacePan ? ' space-pan' : ''}${readOnly ? ' read-only' : ''}`}
       style={{ background: layout.theme.bg }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -1213,7 +1253,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
                   // click must not select / drag the enclosing topic, and a
                   // right click must open the image menu rather than the
                   // topic menu (FINDINGS §48).
-                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerDown={stopForEdit}
                   onClick={(event) => {
                     event.stopPropagation();
                     onImageSelect(node.id);
@@ -1254,7 +1294,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
                         className={`marker-chip${active ? ' active' : ''}`}
                         title={`${markerLabel(marker)}（点击更换 / 删除）`}
                         data-marker-id={marker}
-                        onPointerDown={(event) => event.stopPropagation()}
+                        onPointerDown={stopForEdit}
                         onClick={(event) => {
                           event.stopPropagation();
                           // The shipped popover is anchored to the *whole*
@@ -1279,7 +1319,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
               {node.note && (
                 <button className="node-note" type="button" title={node.note}
                   aria-label="打开笔记"
-                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerDown={stopForEdit}
                   onClick={(event) => {
                     event.stopPropagation();
                     onSelect(node.id);
@@ -1341,7 +1381,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
                       <button key={`${index}-${label}`} type="button" className="label-chip"
                         style={{ left: chip.x, top: chip.y, width: chip.width }}
                         title={`${label}`}
-                        onPointerDown={(event) => event.stopPropagation()}
+                        onPointerDown={stopForEdit}
                         onClick={(event) => {
                           event.stopPropagation();
                           onSelect(node.id);
@@ -1376,7 +1416,7 @@ const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
                   // The node starts a pointer-capturing drag on pointerdown;
                   // without this the browser retargets the following click to
                   // the node and the badge's onClick never fires.
-                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerDown={stopForEdit}
                   onClick={(event) => {
                     event.stopPropagation();
                     void onAction('toggleFold', { id: node.id });
