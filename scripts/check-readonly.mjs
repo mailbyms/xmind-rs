@@ -38,15 +38,15 @@ const check = (name, ok, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 };
 
-await ev(`localStorage.setItem('xmind-rs:readOnly', '0')`);
 await send('Page.reload');
 await wait(1200);
+check('启动固定为编辑模式', await ev(`!document.querySelector('.canvas').classList.contains('read-only')`));
 await ev(`(() => { const b = document.querySelector('button[title*="进入只读模式"]'); if (!b) throw new Error('no readOnly toggle'); b.click(); })()`);
 await wait(300);
 
 check('画布进入 read-only', await ev(`document.querySelector('.canvas').classList.contains('read-only')`));
 check('状态栏显示只读', await ev(`document.querySelector('.sb-readonly')?.textContent === '只读'`));
-check('偏好已持久化', await ev(`localStorage.getItem('xmind-rs:readOnly') === '1'`));
+check('状态不写入 localStorage', await ev(`localStorage.getItem('xmind-rs:readOnly') === null`));
 check('光标为 grab', await ev(`getComputedStyle(document.querySelector('.canvas')).cursor === 'grab'`));
 check('节点光标也为 grab', await ev(`getComputedStyle(document.querySelector('.node')).cursor === 'grab'`));
 check('插入按钮禁用', await ev(`document.querySelector('button[title^="插入同级主题"]').disabled === true`));
@@ -91,7 +91,6 @@ check('主工具组保持居中', centered.delta < 2, `偏移 ${centered.delta.t
 await ev(`document.querySelector('button[title*="退出只读模式"]').click()`);
 await wait(200);
 check('退出只读恢复编辑', await ev(`!document.querySelector('.canvas').classList.contains('read-only') && !document.querySelector('button[title^="插入同级主题"]').disabled`));
-await ev(`localStorage.setItem('xmind-rs:readOnly', '0')`);
 
 const failed = results.filter(([, ok]) => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} PASS`);

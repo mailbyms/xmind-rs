@@ -196,10 +196,9 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<'style' | 'canvas' | null>(null);
   const [panelPop, setPanelPop] = useState<string | null>(null);
   const [toolbarLabels, setToolbarLabels] = useState(true);
-  /** 只读模式：画布可任意拖拽平移、主题可选中，但所有写操作被拒绝。 */
-  const [readOnly, setReadOnlyState] = useState(() => {
-    try { return localStorage.getItem('xmind-rs:readOnly') === '1'; } catch { return false; }
-  });
+  /** 只读模式：画布可任意拖拽平移、主题可选中，但所有写操作被拒绝。
+   *  会话级状态——每次启动固定为编辑模式，不跨重启保留。 */
+  const [readOnly, setReadOnlyState] = useState(false);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   /** 拷贝样式 / 粘贴样式 and the text clipboard live in the renderer. */
@@ -230,10 +229,7 @@ export default function App() {
   }, []);
 
   // One flag in the IPC layer guards every write path (panels included).
-  useEffect(() => {
-    setReadOnly(readOnly);
-    try { localStorage.setItem('xmind-rs:readOnly', readOnly ? '1' : '0'); } catch { /* private mode */ }
-  }, [readOnly]);
+  useEffect(() => { setReadOnly(readOnly); }, [readOnly]);
 
   const toggleReadOnly = useCallback(() => {
     const next = !readOnlyRef.current;

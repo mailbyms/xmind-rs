@@ -3924,3 +3924,31 @@ markerBorderLineColor: () => white
   `.tool-flex.end` 的居中偏移按两组总宽度计算，不受顺序影响。
 - CDP 实测顺序 `["只读","格式"]`，主工具组居中偏移仍为 0.7px，
   `scripts/check-readonly.mjs` 14/14 通过。
+
+### 64.5 启动时固定关闭只读（v0.6.4 后续，采纳用户建议）
+- 现象：只读偏好曾存 localStorage，上次关闭时是只读 → 再次干净启动时
+  bootstrap 的 `api.newDoc()` 被前端闸门拦截，报「只读模式下不能修改内容」。
+- 采纳用户方案：只读改为**会话级状态**，不做持久化，每次启动固定为编辑模式。
+  App.tsx `useState(false)` 初始化，去掉 useEffect 中的 localStorage 读写；
+  api.ts 撤销 `newDocBootstrap` 后门，bootstrap 恢复 `api.newDoc()`。
+  这样无需为初始化开 IPC 例外，用户可见的「新建」仍受只读闸门约束。
+- 回归：
+  - `scripts/check-readonly-startup.mjs`（CDP 9224，无文件参数）8/8：
+    会话内可进只读、重载后固定回编辑模式、无只读徽标、默认导图节点 5、
+    标题未命名、无初始化失败、不写 localStorage、编辑功能正常。
+  - `scripts/check-readonly.mjs`（CDP 9225 + test5.xmind）15/15：
+    新增「启动固定为编辑模式」「状态不写入 localStorage」两项。
+  - `cargo test --workspace --locked`、`npx tsc --noEmit`、`npm run build:app` 通过。
+- 注：空文档场景主工具组居中偏移 8.3px（标题栏左侧宽度与 test5 不同所致），
+  属既有现象；test5 场景仍为 0.7px。
+
+## 环境约定
+- GitHub 网络操作一律走本地 socks 代理 `127.0.0.1:5080`
+  （`curl --socks5-hostname 127.0.0.1:5080` / git `http.proxy=socks5://127.0.0.1:5080`）。
+  之前 `--resolve api.github.com:443:140.82.112.5` 是临时兜底，今后优先用该代理。
+
+## 65. v0.6.5 发布
+- 内容：64.5「启动时固定关闭只读」的会话级只读改动；版本同步 5 处
+  （Cargo.toml/Cargo.lock/package.json/package-lock.json/tauri.conf.json）。
+- package-lock 此前存在头部 0.6.4 / packages[""] 0.6.3 的不一致，本次统一为 0.6.5。
+- GitHub 操作全程使用本地 socks 代理 127.0.0.1:5080。
