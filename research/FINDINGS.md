@@ -4167,4 +4167,13 @@ markerBorderLineColor: () => white
   `sha256sum -c` 两项 OK，zip 内 exe 与独立 exe 哈希一致。
 - `examples/test5.xmind`、`examples/test6.xmind` 仍是本地验证样本，按惯例
   不进发布提交。
+- 发布提交 `da68dce`，轻量 tag `v0.6.6`，已推到 `origin/main` 与远端 tag。
+  Release：https://github.com/mailbyms/xmind-rs/releases/tag/v0.6.6
+  （非 draft、非 prerelease），三项资产均已回拉，`sha256sum` 与本地一致。
+- GitHub 全程走本地 SOCKS `127.0.0.1:5080` + PAT；SSH 直连与临时 CONNECT
+  隧道本机均不可用。创建 Release 用 REST API（本机 `gh` 不存在），
+  **资产上传必须用 `upload_url` 去掉 `{?name,label}` 占位符后的地址**，
+  以 `Content-Type: application/octet-stream` + `--data-binary @file` 原始体
+  上传；curl `-F file=@...` 经 SOCKS 会被 GitHub 整个 multipart 体当成资产
+  存下（下载后文件头是 boundary，大小多约 200B），必须从 Release 删除后重传。
 
