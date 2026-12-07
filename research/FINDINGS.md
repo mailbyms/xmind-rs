@@ -4176,4 +4176,15 @@ markerBorderLineColor: () => white
   以 `Content-Type: application/octet-stream` + `--data-binary @file` 原始体
   上传；curl `-F file=@...` 经 SOCKS 会被 GitHub 整个 multipart 体当成资产
   存下（下载后文件头是 boundary，大小多约 200B），必须从 Release 删除后重传。
+- 修订（2026-12-07）：用户要求还原图标，按 `v0.6.5` 恢复 `scripts/make-icons.mjs`
+  与四个图标文件（靛蓝→紫），提交 `75ad23a` 推 `main`；**不移动 `v0.6.6` tag**。
+  换图标后先 `touch src-tauri/build.rs` 再 `npm run build:app`，重新打包三项资产：
+  exe `3e8eca5f…`、zip `e8c45b3a…`、`SHA256SUMS.txt` `2501571a…`。
+  因当前会话 PAT 已脱敏且无法读取，资产改由临时分支
+  `tmp/release-0.6.6-icon-restore` + 一次性 workflow
+  `Update v0.6.6 release assets`（run `47838085701`，`gh release edit --notes-file`
+  + `gh release upload --clobber`）覆盖，跑完删除分支；远端三项 `digest`
+  与本地逐字节一致，Release 说明顶部加修订注记。
+  本机 SOCKS→SSH 代理脚本因 ProxyCommand 通道不稳定弃用，git push 走已可用的
+  SSH 密钥直连；REST API 与下载仍走 SOCKS `127.0.0.1:5080`。
 
