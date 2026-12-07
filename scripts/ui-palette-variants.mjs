@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for FINDINGS §39: the six cards under 画布 > 配色方案 belong to
 // whichever scheme the drop-down shows.  Choosing a different scheme must
 // replace all six, and picking a card must persist its index.
@@ -52,9 +53,7 @@ const waitFor = async (expression, label, timeout = 20000) => {
 };
 const checks = [];
 const ok = (name, pass, detail = '') => checks.push({ name, pass: Boolean(pass), detail: String(detail) });
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 1, mobile: false,
-});
+await pinViewport(send);
 
 const doc = async () => {
   const path = resolve(OUT, 'palette-variants-doc.json').replace(/\\/g, '/');

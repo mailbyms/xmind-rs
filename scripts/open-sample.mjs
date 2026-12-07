@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Open a sample through the app's own UI (主菜单 → 最近打开 → <file>), so React
 // state actually updates — invoking `doc_open` over IPC only changes the Rust
 // document and leaves the canvas showing the previous map.
@@ -61,10 +62,7 @@ const centre = (text) => ev(`(() => {
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
 })()`);
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 await wait(400);
 
 // A leftover menu from an earlier run would make the hamburger click *close* it.

@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // End-to-end check for 「导出分支为 > PNG / PDF」in the shipped app.
 //
 // Everything runs through the real code path: the topic context menu picks the
@@ -86,10 +87,7 @@ const menuCentre = (text) => ev(`(() => {
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
 })()`);
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 await wait(400);
 
 /* ------------------------------------------------------- clean document --- */

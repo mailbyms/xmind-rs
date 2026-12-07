@@ -22,13 +22,15 @@ function blend(x, y, [r, g, b, a]) {
   buf[i + 3] = Math.round(outA * 255);
 }
 
-// Diagonal indigo -> violet background with a rounded corner mask.
+// Diagonal indigo -> orange background with a rounded corner mask.
+const gradientStart = [85, 112, 222];  // #5570DE
+const gradientEnd = [251, 97, 41];     // #FB6129
 for (let y = 0; y < SIZE; y++) {
   for (let x = 0; x < SIZE; x++) {
     const t = (x + y) / (2 * SIZE);
-    const r = Math.round(43 + t * 62);
-    const g = Math.round(86 + t * 22);
-    const b = Math.round(226 - t * 32);
+    const r = Math.round(gradientStart[0] + t * (gradientEnd[0] - gradientStart[0]));
+    const g = Math.round(gradientStart[1] + t * (gradientEnd[1] - gradientStart[1]));
+    const b = Math.round(gradientStart[2] + t * (gradientEnd[2] - gradientStart[2]));
     const radius = 54;
     const dx = Math.max(radius - x, x - (SIZE - 1 - radius), 0);
     const dy = Math.max(radius - y, y - (SIZE - 1 - radius), 0);

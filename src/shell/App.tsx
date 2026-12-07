@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
-import { api, setReadOnly, type Action } from '../lib/api';
+import { api, isFocusedElsewhere, setReadOnly, type Action } from '../lib/api';
 import { addMarkerExclusive, MARKERS } from '../lib/markers';
 import type { MapCanvasHandle } from '../editor/MapCanvas';
 import type { AppInfo, DecorSelection, Document, Snapshot, Structure, Topic, TopicStyle, LiveEditPhase } from '../lib/types';
@@ -331,6 +331,18 @@ export default function App() {
         select(next.document.sheets[next.document.activeSheet].root.id);
         notify('已打开（未知字段会原样保留）');
       } catch (error) {
+        if (isFocusedElsewhere(error)) {
+          // macOS 的 Finder 不会真的开第二个进程（会把事件送给已有实例），
+          // 但 `open -n` 或直接运行二进制会：这时窗口已经建好了。若它还只是
+          // 一张空白未改动的「未命名」，就说明本进程只是多余的壳，直接退出。
+          const current = snapshotRef.current;
+          if (!current?.path && !current?.dirty) {
+            await api.quit();
+            return;
+          }
+          notify('该文件已在另一个窗口中打开，已切换到那个窗口');
+          return;
+        }
         notify(`打开文件失败：${String(error)}`);
       }
     })();
@@ -364,8 +376,25 @@ export default function App() {
         if (cancelled) return;
         setInfo(appInfo);
         if (appInfo.startupFile) {
-          openFromPath(appInfo.startupFile);
-          return;
+          try {
+            const opened = await api.open(appInfo.startupFile);
+            if (cancelled) return;
+            commit(opened);
+            select(opened.document.sheets[opened.document.activeSheet].root.id);
+            return;
+          } catch (error) {
+            // 该文件属于另一个窗口：后端已经把它提到前台。命令行重复启动
+            // 正常情况下在建窗前就退出了（lib.rs::hand_over_startup_file），
+            // 这里只是抢锁竞态的兜底，同样不留空窗口。
+            if (isFocusedElsewhere(error)) {
+              await api.quit();
+              return;
+            }
+            // A file already locked by another instance must not leave the
+            // shell stuck on "正在准备画布". Fall back to a clean map and keep
+            // the reason visible long enough to be read.
+            notify(`打开文件失败：${String(error)}`);
+          }
         }
         const initial = await api.newDoc();
         if (cancelled) return;
@@ -533,7 +562,10 @@ export default function App() {
       commit(result);
       select(result.document.sheets[result.document.activeSheet].root.id);
       notify('已打开（未知字段会原样保留）');
-    } catch (error) { notify(`打开失败：${String(error)}`); }
+    } catch (error) {
+      if (isFocusedElsewhere(error)) { notify('该文件已在另一个窗口中打开，已切换到那个窗口'); return; }
+      notify(`打开失败：${String(error)}`);
+    }
   }, [commit, notify, select]);
 
   const saveFile = useCallback(async (asNew: boolean) => {

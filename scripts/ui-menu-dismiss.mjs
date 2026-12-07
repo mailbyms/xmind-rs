@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression: activating a leaf menu item must dismiss the WHOLE menu tree.
 //
 //   CDP_PORT=9223 node scripts/ui-menu-dismiss.mjs [recent-file-name]
@@ -88,10 +89,7 @@ const hover = async (label) => {
   return at;
 };
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 await wait(350);
 console.log('菜单动作后自动隐藏 真机验证');
 

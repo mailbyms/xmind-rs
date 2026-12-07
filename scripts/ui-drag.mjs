@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Verify two display-area fixes: XMind-shaped 曲线 connectors, and drag-to-
 // reparent with a predictive line. Drives the real app over CDP.
 // Usage: node scripts/ui-drag.mjs [outdir]
@@ -46,9 +47,7 @@ const mouse = (type, x, y) => send('Input.dispatchMouseEvent', {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 await send('Page.bringToFront').catch(() => {});
 await key('Escape', 'Escape', 27);

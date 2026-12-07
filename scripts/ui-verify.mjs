@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // End-to-end UI drive: build topics with the keyboard, then walk the 画布 tab
 // (骨架 / 紧凑型布局 / 同级主题对齐 / 分支配色), dumping a metric + screenshot at
 // every step. ZEN 与演说模式已整体移除，末尾只确认它们不再出现。
@@ -77,9 +78,7 @@ const metrics = () => evaluate(`(() => {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 await send('Page.bringToFront').catch(() => {});
 await esc();

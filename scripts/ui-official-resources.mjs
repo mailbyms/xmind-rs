@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // End-to-end regression for the four official-resource follow-ups
 // (research/FINDINGS.md §29).  Run against an isolated app on CDP 9223:
 //
@@ -63,9 +64,7 @@ const menuCentre = (text) => ev(`(() => {
 const checks = [];
 const ok = (name, pass, detail = '') => checks.push({ name, pass: Boolean(pass), detail });
 
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 1, mobile: false,
-});
+await pinViewport(send);
 await wait(350);
 
 /* ------------------------------------------------ 1. bundled fonts -------- */

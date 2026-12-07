@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Real-app verification for the three reported gaps:
 //   1. dragging a topic onto empty canvas repositions it (floating topic);
 //   2. the − / +N fold badge works on the central topic AND on branches;
@@ -124,9 +125,7 @@ const decorPoint = (selector) => ev(`(() => {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 await send('Page.enable');
 await send('Page.bringToFront').catch(() => '');

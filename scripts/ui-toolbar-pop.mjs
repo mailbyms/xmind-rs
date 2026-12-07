@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for the toolbar / side-panel change (2026-11-17):
 //
 //   1. The toolbar no longer has ZEN / 演说 buttons; the 格式 side panel no
@@ -75,10 +76,7 @@ const ok = (label, cond, extra = '') => {
   if (!cond) fail.push(label);
 };
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 // CDP endpoint can be up before React has painted its first snapshot.
 for (let i = 0; i < 40; i += 1) {
   const ready = await ev(`document.querySelectorAll('.node').length >= 1 && document.querySelectorAll('.toolbar .tool-label').length > 0`);
@@ -238,12 +236,13 @@ await wait(400);
 const labels = await ev(`window.__TAURI_INTERNALS__.invoke('doc_layout').then(l => (l.nodes.find(n => n.depth === 0)?.labels ?? []))`);
 ok('标签写入 Rust 文档', JSON.stringify(labels) === JSON.stringify(['甲', '乙']), JSON.stringify(labels));
 
-// 标签渲染：13px / 23px 胶囊，挂在盒下方，后端已为它预留纵向空间。
-ok('标签渲染为 13px/23px 胶囊', await ev(`(() => {
+// 标签渲染：Arial 13px / 24px 胶囊，挂在盒下方，后端已为它预留纵向空间。
+// §67 按 test6.xmind 的原版实测把胶囊高度从 23px 改为 24px。
+ok('标签渲染为 13px/24px 胶囊', await ev(`(() => {
   const chips = [...document.querySelectorAll('.label-chip')];
   if (chips.length !== 2) return false;
   const s = getComputedStyle(chips[0]);
-  return s.height === '23px' && s.fontSize === '13px';
+  return s.height === '24px' && s.fontSize === '13px' && /Arial/.test(s.fontFamily);
 })()`));
 ok('标签不与任何主题盒重叠', await ev(`(() => {
   const chips = [...document.querySelectorAll('.label-chip')].map(c => c.getBoundingClientRect());

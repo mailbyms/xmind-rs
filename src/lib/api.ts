@@ -12,7 +12,7 @@ import type {
 let readOnly = false;
 
 const READ_ONLY_ALLOW = new Set([
-  'app_info', 'app_log', 'app_set_active_sheet',
+  'app_info', 'app_log', 'app_set_active_sheet', 'app_quit',
   'doc_open', 'doc_save', 'doc_save_recovery', 'doc_export', 'doc_export_branch',
   'doc_branch_svg', 'doc_write_bytes', 'doc_layout',
   'doc_focus_branch', 'doc_toggle_fold', 'doc_set_fold', 'doc_fold_all',
@@ -29,6 +29,15 @@ export function isReadOnly(): boolean {
   return readOnly;
 }
 
+/**
+ * `doc_open` 的哨兵错误：该文件由另一个实例持有，后端已把那个窗口提到前台。
+ * 调用方不该把它当成“打开失败”，启动流程据此直接退出本实例。
+ */
+export const FOCUSED_ELSEWHERE = 'FOCUSED_ELSEWHERE';
+
+export const isFocusedElsewhere = (error: unknown): boolean =>
+  String(error).includes(FOCUSED_ELSEWHERE);
+
 const call = <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
   if (readOnly && !READ_ONLY_ALLOW.has(cmd)) {
     return Promise.reject(new Error('只读模式下不能修改内容'));
@@ -39,6 +48,8 @@ const call = <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
 export const api = {
   info: () => call<AppInfo>('app_info'),
   log: (message: string) => call<void>('app_log', { message }),
+  /** 关闭本实例（文件属于另一个窗口时，启动流程会直接退出）。 */
+  quit: () => call<void>('app_quit'),
   setTheme: (theme: ThemeId) => call<Snapshot>('app_set_theme', { theme }),
   setActiveSheet: (index: number) => call<Snapshot>('app_set_active_sheet', { index }),
   clearRecent: () => call<Snapshot>('app_clear_recent'),

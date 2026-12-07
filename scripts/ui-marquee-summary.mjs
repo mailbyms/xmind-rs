@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Real-app verification for box-selection and range-based 概要.
 // Drives the shipped release over CDP; no direct document mutation.
 // Usage: node scripts/ui-marquee-summary.mjs
@@ -32,9 +33,7 @@ const send = (method, params = {}) => new Promise((res, rej) => {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 const ev = async (expression) => {
   const res = await send('Runtime.evaluate', {

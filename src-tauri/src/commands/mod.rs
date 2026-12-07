@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::State;
+use tauri::{Manager, State};
 use xmind_core::{
     ops, Document, Layout, Side, SkeletonLayers, Structure, ThemeId, Topic, TopicStyle,
     ALL_STRUCTURES,
@@ -216,12 +216,24 @@ pub fn app_log(message: String) {
     crate::state::startup_log(&format!("renderer: {message}"));
 }
 
+/// Close this instance. Used when the file it was launched with belongs to
+/// another window: that window has already been raised, so this one has nothing
+/// to show. The window is hidden first so the user does not see it blink.
+#[tauri::command]
+pub fn app_quit(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    app.exit(0);
+}
+
 // ---------------------------------------------------------------------------
 // Document lifecycle
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub fn doc_new(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.release_open_lock();
     let theme = state.settings.lock().unwrap().theme;
     let mut document = Document::new("未命名思维导图");
     document.theme = theme;
@@ -244,6 +256,7 @@ pub fn doc_new(state: State<'_, AppState>) -> Result<Snapshot, String> {
 pub fn doc_restore(state: State<'_, AppState>) -> Result<Option<Snapshot>, String> {
     match state.read_recovery() {
         Some(document) => {
+            state.release_open_lock();
             state.replace_document(document, None, None);
             state.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             Ok(Some(state.snapshot()))
@@ -258,9 +271,30 @@ pub fn doc_save_recovery(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn doc_open(state: State<'_, AppState>, path: String) -> Result<Snapshot, String> {
+pub fn doc_open(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Snapshot, String> {
     let source = PathBuf::from(&path);
-    let loaded = xmind_file::read_any(&source).map_err(|e| e.to_string())?;
+    // Fail before touching the file if another instance has it open. The lock
+    // stays attached to this process until a different document replaces it.
+    if let Err(message) = state.acquire_open_lock(&source) {
+        // Somebody else has this document: bring their window forward instead
+        // of leaving the user on an empty map. Startup turns this into "exit".
+        if crate::focus::raise_owner(&state.layout.locks, &source) {
+            return Err(crate::focus::FOCUSED_ELSEWHERE.into());
+        }
+        return Err(message);
+    }
+    state.serve_focus(&app);
+    let loaded = match xmind_file::read_any(&source) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            state.release_open_lock();
+            return Err(error.to_string());
+        }
+    };
     let mut document = loaded.document;
     let mut ids = HashMap::new();
     let mut image_sizes = HashMap::new();
@@ -294,7 +328,11 @@ pub fn doc_open(state: State<'_, AppState>, path: String) -> Result<Snapshot, St
 }
 
 #[tauri::command]
-pub fn doc_save(state: State<'_, AppState>, path: Option<String>) -> Result<Snapshot, String> {
+pub fn doc_save(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<Snapshot, String> {
     let target = match path {
         Some(value) => PathBuf::from(value),
         None => state
@@ -315,6 +353,9 @@ pub fn doc_save(state: State<'_, AppState>, path: Option<String>) -> Result<Snap
         .export_ids(&ops::collect_images(&document));
     let thumbnail = state.thumbnail.lock().unwrap().clone();
     let extras = state.extra_files.lock().unwrap().clone();
+    // Save-As: another instance may already have the destination open. Take
+    // its lock first; if the write fails the pending lock is simply dropped.
+    let pending_lock = state.try_open_lock(&target)?;
     xmind_file::write_xmind_with_extras(
         &target,
         &document,
@@ -323,6 +364,12 @@ pub fn doc_save(state: State<'_, AppState>, path: Option<String>) -> Result<Snap
         &extras,
     )
     .map_err(|e| e.to_string())?;
+    if let Some(lock) = pending_lock {
+        state.install_open_lock(lock);
+        // Save-As moved this window to a new document: publish the new
+        // endpoint so a second launch of that path raises this window.
+        state.serve_focus(&app);
+    }
     *state.current_path.lock().unwrap() = Some(target.clone());
     state.dirty.store(false, std::sync::atomic::Ordering::Relaxed);
     state.push_recent(&target);

@@ -9,11 +9,70 @@ compile_error!(
 
 mod cli;
 mod commands;
+mod file_lock;
+mod focus;
 mod paths;
 mod state;
 
 use state::{startup_log, AppState};
+use std::path::Path;
 use tauri::Manager;
+
+/// Outcome of claiming a document for this process.
+enum Claim {
+    /// This process may open the file (the lock is already held on success).
+    Ours,
+    /// Another window owns it and has been raised; this launch has no purpose.
+    Duplicate,
+}
+
+/// Take the exclusive-open lock for `path`, or ask the instance that already
+/// owns it to come forward.
+///
+/// Failing to reach the owner is *not* a duplicate: the caller continues and
+/// `doc_open` reports the conflict, so the user still gets a window and a
+/// readable reason instead of a silent no-op.
+fn claim_document(state: &AppState, path: &Path) -> Claim {
+    match state.try_open_lock(path) {
+        Ok(Some(lock)) => {
+            state.install_open_lock(lock);
+            Claim::Ours
+        }
+        // This instance already holds that document.
+        Ok(None) => Claim::Ours,
+        Err(error) => {
+            if crate::focus::raise_owner(&state.layout.locks, path) {
+                Claim::Duplicate
+            } else {
+                startup_log(&format!("cannot claim {}: {error}", path.display()));
+                Claim::Ours
+            }
+        }
+    }
+}
+
+/// Claim the command-line file before the UI exists.
+///
+/// * The lock is taken on success, so the still-starting process cannot lose
+///   the document to a third instance in the meantime (`doc_open` later
+///   recognises its own lock and just reuses it).
+/// * If another instance owns the file, that instance is raised and this
+///   process exits without ever building a window (Windows / Linux argv).
+///
+/// `true` means "this launch was a duplicate — do not start the app".
+fn hand_over_startup_file(state: &AppState) -> bool {
+    let Some(path) = state.startup_file.lock().unwrap().clone() else {
+        return false;
+    };
+    if matches!(claim_document(state, &path), Claim::Duplicate) {
+        startup_log(&format!(
+            "another window owns {}; raised it, exiting this launch",
+            path.display()
+        ));
+        return true;
+    }
+    false
+}
 
 pub fn run() {
     let state = AppState::init().unwrap_or_else(|error| {
@@ -34,6 +93,13 @@ pub fn run() {
         startup_log(&format!("startup file from command line: {}", path.display()));
     }
 
+    // Explorer "Open with" on a file that is already open: hand the request to
+    // the window that owns it and leave *before* a window is ever created. The
+    // launch must be invisible — no empty shell, no blink of "正在准备画布".
+    if hand_over_startup_file(&state) {
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
@@ -44,6 +110,7 @@ pub fn run() {
             commands::app_set_active_sheet,
             commands::app_clear_recent,
             commands::app_log,
+            commands::app_quit,
             commands::doc_new,
             commands::doc_restore,
             commands::doc_save_recovery,
@@ -143,6 +210,22 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             startup_log(&format!("opened file via Finder: {}", path.display()));
             let path_string = path.to_string_lossy().to_string();
             if let Some(state) = app.try_state::<AppState>() {
+                // A second process (`open -n`, a direct binary launch, or a
+                // script) may receive the same file. Its window already exists
+                // by now, so it cannot vanish before first paint like the argv
+                // path — hide it and leave at once instead of opening a
+                // duplicate copy of a document that another window owns.
+                if matches!(claim_document(&state, &path), Claim::Duplicate) {
+                    startup_log(&format!(
+                        "another window owns {}; raised it, closing this launch",
+                        path.display()
+                    ));
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    app.exit(0);
+                    return;
+                }
                 // Cold start: the frontend reads startup_file through
                 // app_info once the webview is ready.
                 *state.startup_file.lock().unwrap() = Some(path);

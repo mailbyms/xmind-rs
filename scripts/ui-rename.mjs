@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Verify live in-place topic renaming:
 //   * the label echoes every keystroke while the editor is open;
 //   * EVERY keystroke re-runs the backend layout, so the topic box grows and
@@ -106,9 +107,7 @@ const backendState = (nodeId) => evaluate(`
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 await send('Page.enable');
 // CDP screenshots can momentarily defocus the WebView, which would fire the

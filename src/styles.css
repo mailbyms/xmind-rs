@@ -691,14 +691,15 @@ textarea.tie-input { min-height: 88px; line-height: 1.5; }
 }
 .label-chip {
   position: absolute; box-sizing: border-box;
-  height: 23px; line-height: 21px; padding: 0 6px;
+  height: 24px; line-height: 22px; padding: 0 6px;
   display: block; text-align: center;
   font-size: 13px; font-weight: 400;
   color: rgba(0, 0, 0, .5); background: rgba(255, 255, 255, .7);
-  border: 1px solid rgba(0, 0, 0, .1); border-radius: 8px;
+  border: .5px solid rgba(0, 0, 0, .1); border-radius: 8px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: auto; cursor: pointer; touch-action: none;
-  font-family: inherit;
+  /* XMind paints labels in Helvetica/Arial, not the topic's NeverMind face. */
+  font-family: Arial, Helvetica, sans-serif;
 }
 .label-chip:hover { background: rgba(255, 255, 255, .95); color: rgba(0, 0, 0, .68); }
 .label-chip:focus-visible { outline: 2px solid var(--accent, #2ebdff); outline-offset: 1px; }

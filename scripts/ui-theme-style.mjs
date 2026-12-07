@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for FINDINGS §26 option A: a real `sheet.theme` must reach both
 // the Rust layout and the WebView DOM.  Run after `open-sample.mjs
 // example.xmind` on CDP 9223:
@@ -38,9 +39,7 @@ const ev = async (expression) => {
 };
 const invoke = (cmd, args = {}) =>
   ev(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 1, mobile: false,
-});
+await pinViewport(send);
 
 const checks = [];
 const ok = (name, pass, detail = '') => checks.push({ name, pass: Boolean(pass), detail });

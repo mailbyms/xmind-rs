@@ -380,24 +380,64 @@ fn default_font_size(depth: u32) -> u16 {
     match depth { 0 => 30, 1 => 18, _ => 14 }
 }
 
-/// Deterministic text measurement matched against the real renderer:
-/// CJK 1em, space 0.28em, digits 0.42em, other Latin 0.55em.
-fn char_ratio(ch: char) -> f64 {
-    match ch {
-        ' ' => 0.28,
-        c if c.is_ascii_digit() => 0.42,
-        c if (c as u32) > 0x2e80 => 1.0,
-        _ => 0.55,
+/// Advance tables measured from the shipped renderer with
+/// `ctx.font = "1000px NeverMind"` / `"1000px Arial"` (test6.xmind probe).
+/// The old blanket ratios (digit 0.42, other Latin 0.55) were fine for a
+/// handful of CJK-heavy titles but drifted 8–10px on mixed ASCII strings and
+/// made 13px label pills far too narrow.
+static NEVERMIND_ADVANCE: [f64; 95] = [
+    0.2930, 0.2793, 0.3721, 0.7080, 0.5415, 0.9287, 0.6860, 0.2095, 0.3540, 0.3540,
+    0.3940, 0.6104, 0.2568, 0.4785, 0.2773, 0.4609, 0.5801, 0.3301, 0.6416, 0.6270,
+    0.6567, 0.6050, 0.6021, 0.6064, 0.5493, 0.6021, 0.2773, 0.2661, 0.5981, 0.6094,
+    0.5981, 0.5479, 0.8906, 0.6929, 0.6206, 0.6978, 0.6802, 0.5654, 0.5444, 0.7349,
+    0.6646, 0.2227, 0.4541, 0.6421, 0.5288, 0.8540, 0.7070, 0.7661, 0.6206, 0.7866,
+    0.6504, 0.5928, 0.5933, 0.6963, 0.7480, 0.9751, 0.7642, 0.6509, 0.6621, 0.3340,
+    0.3901, 0.3267, 0.5132, 0.3403, 0.5859, 0.5562, 0.6030, 0.5527, 0.6030, 0.5762,
+    0.4004, 0.6104, 0.5732, 0.2334, 0.2393, 0.5483, 0.2505, 0.8813, 0.5732, 0.6060,
+    0.6079, 0.6079, 0.3584, 0.4697, 0.3462, 0.5894, 0.5757, 0.7764, 0.5688, 0.5684,
+    0.5376, 0.3555, 0.2813, 0.3555, 0.6299,
+];
+static ARIAL_ADVANCE: [f64; 95] = [
+    0.2778, 0.2778, 0.3550, 0.5562, 0.5562, 0.8892, 0.6670, 0.1909, 0.3330, 0.3330,
+    0.3892, 0.5840, 0.2778, 0.3330, 0.2778, 0.2778, 0.5562, 0.5562, 0.5562, 0.5562,
+    0.5562, 0.5562, 0.5562, 0.5562, 0.5562, 0.5562, 0.2778, 0.2778, 0.5840, 0.5840,
+    0.5840, 0.5562, 1.0151, 0.6670, 0.6670, 0.7222, 0.7222, 0.6670, 0.6108, 0.7778,
+    0.7222, 0.2778, 0.5000, 0.6670, 0.5562, 0.8330, 0.7222, 0.7778, 0.6670, 0.7778,
+    0.7222, 0.6670, 0.6108, 0.7222, 0.6670, 0.9438, 0.6670, 0.6670, 0.6108, 0.2778,
+    0.2778, 0.2778, 0.4692, 0.5562, 0.3330, 0.5562, 0.5562, 0.5000, 0.5562, 0.5562,
+    0.2778, 0.5562, 0.5562, 0.2222, 0.2222, 0.5000, 0.2222, 0.8330, 0.5562, 0.5562,
+    0.5562, 0.5562, 0.3330, 0.5000, 0.2778, 0.5562, 0.5000, 0.7222, 0.5000, 0.5000,
+    0.5000, 0.3340, 0.2598, 0.3340, 0.5840,
+];
+
+fn advance_of(ch: char, table: &[f64; 95]) -> f64 {
+    let code = ch as u32;
+    if (32..=126).contains(&code) {
+        table[(code - 32) as usize]
+    } else {
+        // NeverMind has no CJK glyphs; the desktop falls back to a full-width
+        // system face for everything outside printable ASCII.
+        1.0
     }
 }
 
-fn line_text_width(line: &str, size: u16) -> f64 {
+fn line_text_width_with(line: &str, size: u16, table: &[f64; 95]) -> f64 {
     let em = f64::from(size);
-    line.chars().map(|ch| em * char_ratio(ch)).sum()
+    line.chars().map(|ch| em * advance_of(ch, table)).sum()
 }
 
 fn text_width(title: &str, size: u16) -> f64 {
-    title.split('\n').map(|line| line_text_width(line, size)).fold(0.0, f64::max)
+    title
+        .split('\n')
+        .map(|line| line_text_width_with(line, size, &NEVERMIND_ADVANCE))
+        .fold(0.0, f64::max)
+}
+
+fn label_text_width(title: &str, size: u16) -> f64 {
+    title
+        .split('\n')
+        .map(|line| line_text_width_with(line, size, &ARIAL_ADVANCE))
+        .fold(0.0, f64::max)
 }
 
 /// Width ratios used *only* for wrapping. Box sizing deliberately uses the
@@ -597,9 +637,10 @@ fn marker_pad(depth: u32, m: Metrics) -> f64 { h_pad(depth) * m.pad / 2.0 }
 // occupied box: the layout reserves `label_block_height()` so the next sibling
 // is pushed down instead of covering them.
 const LABEL_FONT_SIZE: u16 = 13;
-const LABEL_CHIP_H: f64 = 23.0;
-/// Horizontal chrome of a chip: 6px padding on both sides + 1px border each.
-const LABEL_CHROME: f64 = 14.0;
+const LABEL_CHIP_H: f64 = 24.0;
+/// Horizontal chrome of a chip: the shipped SVG path spans 55px around 42px
+/// of Arial text (6px padding plus a 0.5px border on each side).
+const LABEL_CHROME: f64 = 13.0;
 const LABEL_GAP_X: f64 = 3.0;
 const LABEL_GAP_Y: f64 = 3.0;
 const LABEL_TOP_GAP: f64 = 4.0;
@@ -618,7 +659,7 @@ pub struct LabelChip {
 fn label_chip_widths(labels: &[String], box_width: f64) -> Vec<f64> {
     let cap = box_width.max(24.0);
     labels.iter()
-        .map(|label| (text_width(label, LABEL_FONT_SIZE) + LABEL_CHROME).min(cap))
+        .map(|label| (label_text_width(label, LABEL_FONT_SIZE) + LABEL_CHROME).min(cap))
         .collect()
 }
 
@@ -640,15 +681,20 @@ fn label_rows(widths: &[f64], box_width: f64) -> Vec<Vec<usize>> {
     rows
 }
 
-fn label_chips(labels: &[String], box_width: f64, box_height: f64) -> Vec<LabelChip> {
+fn label_chips(labels: &[String], box_width: f64, box_height: f64, align: &str) -> Vec<LabelChip> {
     let widths = label_chip_widths(labels, box_width);
     let rows = label_rows(&widths, box_width);
     let mut chips = vec![LabelChip { x: 0.0, y: 0.0, width: 0.0 }; labels.len()];
     for (row, indexes) in rows.iter().enumerate() {
         let total: f64 = indexes.iter().map(|i| widths[*i]).sum::<f64>()
             + LABEL_GAP_X * indexes.len().saturating_sub(1) as f64;
-        // XMind centres the row under the shape.
-        let mut x = (box_width - total) / 2.0;
+        // The desktop aligns the label row with the topic's own text-align:
+        // centred for centred labels, flush left/right otherwise (test6).
+        let mut x = match align {
+            "right" => box_width - total,
+            "left" => 0.0,
+            _ => (box_width - total) / 2.0,
+        };
         let y = box_height + LABEL_TOP_GAP + row as f64 * (LABEL_CHIP_H + LABEL_GAP_Y);
         for index in indexes {
             chips[*index] = LabelChip { x, y, width: widths[*index] };
@@ -680,9 +726,10 @@ fn node_size(topic: &Topic, depth: u32, m: Metrics) -> (f64, f64) {
         // the shipped renderer (FINDINGS §46): content padding 20/12/18/10,
         // the artwork at its intrinsic size, a 12px gap, then the label.
         // A 140×140 sticker → 178×198; a 60×60 sticker → 128×118.
-        // The extra 6px keeps the label from clipping in the real font: the
-        // shipped renderer's 60×60 card is 128 wide with a 90px title box.
-        let content_w = art_w.max(title_w + markers + note_badge + 6.0);
+        // With the measured font advances there is no slack to add: the
+        // shipped renderer's 60×60 card is 128 wide with a 90px title box,
+        // i.e. 38px of card chrome around exactly the text width.
+        let content_w = art_w.max(title_w + markers + note_badge);
         let content_h = art_h + 12.0 + text_height(size);
         let width = match topic.custom_width {
             Some(custom) => custom.clamp(60.0, 600.0),
@@ -690,41 +737,77 @@ fn node_size(topic: &Topic, depth: u32, m: Metrics) -> (f64, f64) {
         };
         return (width, content_h + 22.0);
     }
-    let raw = title_w + hpad + markers + note_badge;
+    let border = topic.style.as_ref()
+        .and_then(|s| s.border_width.as_deref())
+        .and_then(theme_style::to_px)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let raw = title_w + hpad + markers + note_badge + border;
     // The marker row widens the box without shrinking the label's wrap limit:
     // official topics keep the same title width before and after a marker.
+    // XMind has no 72px floor: a `* 3` leaf is 31px wide (19px of glyphs +
+    // 12px of padding), so the old clamp made every short topic twice as wide.
     let width = match topic.custom_width {
         Some(custom) => custom.clamp(60.0, 600.0),
-        None => raw.clamp(if depth == 0 { 150.0 } else { 72.0 }, 340.0),
+        None => raw.clamp(24.0, 340.0),
     };
-    let text_width_limit = (width - markers).max(60.0);
+    let text_width_limit = (width - markers - border).max(24.0);
     let lines = title_lines(&topic.title, size, text_width_limit);
     // This is the *shape* only.  Labels hang under it and are added back by the
     // packing functions (`label_block_height`) so siblings move out of their way.
-    let mut height = text_height(size) * lines as f64 + v_pad(depth) * m.pad;
+    // A 2pt outline grows the shape by 2px vertically in the shipped renderer.
+    let mut height = text_height(size) * lines as f64 + v_pad(depth) * m.pad + border;
     if topic.image.is_some() { height += 26.0; }
     (width, height)
 }
 
 /// Darken a branch hue for the ink XMind puts on a 20% branch wash.  The
-/// shipped build shows `#600C05` for `#F22816`; 40% of the RGB channels lands
-/// at `#611009`, within one or two levels per channel.
-fn darken(value: &str, factor: f64) -> String {
-    match rgb_of(value) {
-        Some((r, g, b)) => format!(
-            "#{:02x}{:02x}{:02x}",
-            (r * factor).round().clamp(0.0, 255.0) as u8,
-            (g * factor).round().clamp(0.0, 255.0) as u8,
-            (b * factor).round().clamp(0.0, 255.0) as u8,
-        ),
-        None => value.to_string(),
+/// shipped renderer keeps hue and saturation and pins HSL lightness at 20%:
+/// `#F9423A → #620703`, `#00BC7B → #006642`, `#486AFF → #001266`.
+/// Scaling RGB channels instead produced visibly browner/greyer ink.
+fn darken(value: &str, lightness: f64) -> String {
+    let Some((r, g, b)) = rgb_of(value) else { return value.to_string(); };
+    let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < 1e-9 {
+        let v = (lightness * 255.0).round().clamp(0.0, 255.0) as u8;
+        return format!("#{v:02x}{v:02x}{v:02x}");
     }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    let l = lightness.clamp(0.0, 1.0);
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let channel = |mut t: f64| {
+        if t < 0.0 { t += 1.0; }
+        if t > 1.0 { t -= 1.0; }
+        let v = if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t }
+            else if t < 0.5 { q }
+            else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+            else { p };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(h + 1.0 / 3.0), channel(h), channel(h - 1.0 / 3.0),
+    )
 }
 
-/// Pick black or white text for a background hex (YIQ threshold).
+/// Pick black or white text for a background hex (YIQ threshold).  The shipped
+/// 23.x build flips at ~120, not 150: the green branch `#00BC7B` (YIQ 124)
+/// gets black text there, which the old threshold made white.
 fn readable_on(hex: &str) -> &'static str {
     match rgb_of(hex) {
-        Some((r, g, b)) if (r * 299.0 + g * 587.0 + b * 114.0) / 1000.0 > 150.0 => "black",
+        Some((r, g, b)) if (r * 299.0 + g * 587.0 + b * 114.0) / 1000.0 > 120.0 => "black",
         _ => "white",
     }
 }
@@ -850,7 +933,7 @@ fn apply_theme_layer(
             style.color = readable_on(branch).into();
         } else {
             style.fill = blend_over(branch, "#ffffff", 0.2);
-            style.color = darken(branch, 0.4);
+            style.color = darken(branch, 0.2);
         }
     } else if let Some(v) = theme.resolve(depth, sk::FILL_COLOR) {
         let fill = theme_style::color(v);
@@ -869,7 +952,7 @@ fn apply_theme_layer(
         // central topic, for instance) means "pick a readable ink".
         if style.fill != "none" {
             style.color = if inherited_fill && depth > 1 {
-                darken(branch, 0.4)
+                darken(branch, 0.2)
             } else {
                 readable_on(&style.fill).into()
             };
@@ -1007,13 +1090,13 @@ fn style_for(topic: &Topic, depth: u32, branch: usize, pal: &ThemePalette) -> Ef
                 _ => blend_over(&skeleton_branch, "#ffffff", 0.2),
             };
             style.fill = plate.clone();
-            style.color = if depth >= 2 { darken(&skeleton_branch, 0.4) } else { readable_on(&plate).into() };
+            style.color = if depth >= 2 { darken(&skeleton_branch, 0.2) } else { readable_on(&plate).into() };
             explicit_color = true;
         } else {
             // `svg:fill: none` — no plate at all.  A non-zero
             // `border-line-width` still draws the shape's outline.
             style.fill = "none".into();
-            style.color = if depth >= 2 { darken(&skeleton_branch, 0.4) } else { s("#0D0D0D") };
+            style.color = if depth >= 2 { darken(&skeleton_branch, 0.2) } else { s("#0D0D0D") };
         }
         if layer.border > 0.0 {
             style.stroke = skeleton_branch.clone();
@@ -1167,6 +1250,7 @@ fn make_node(
     // box (and the in-place editor's `rows`) in step with the narrower limit.
     let height = height + (lines as f64 - base_lines as f64) * text_height(style.font_size);
     let (shape_path, shape_closed) = crate::shape::outline(&style.shape, width, height);
+    let chips = label_chips(&topic.labels, width, height, &style.align);
     LaidOutNode {
         id: topic.id.clone(),
         title: topic.title.clone(),
@@ -1188,7 +1272,7 @@ fn make_node(
         marker_step: marker_step(marker_icon),
         marker_pad: marker_pad(depth, m),
         labels: topic.labels.clone(),
-        label_chips: label_chips(&topic.labels, width, height),
+        label_chips: chips,
         image: topic.image.clone(),
         image_width: topic.image_size.map(|(w, _)| w).unwrap_or(0.0),
         image_height: topic.image_size.map(|(_, h)| h).unwrap_or(0.0),
@@ -1220,7 +1304,7 @@ fn resize_node(node: &mut LaidOutNode, width: f64) {
     node.shape_path = path;
     node.shape_closed = closed;
     // A wider box can fit the labels on fewer rows.
-    node.label_chips = label_chips(&node.labels, node.width, node.height);
+    node.label_chips = label_chips(&node.labels, node.width, node.height, &node.style.align);
 }
 
 // ---------------------------------------------------------------------------
@@ -2803,29 +2887,32 @@ fn native_summary_range(item: &Value, siblings: &[Topic]) -> Option<(String, Str
     Some((siblings.get(a)?.id.clone(), siblings.get(b)?.id.clone()))
 }
 
-/// `line-width` in theme JSON is pt (1pt = 4/3 px); bare numbers are px.
+/// XMind writes `line-width` in pt but the desktop emits the literal number as
+/// SVG px (`2pt` → `stroke-width="2"`); see §24.  Bare numbers stay as-is.
 fn summary_width_px(value: &str) -> f64 {
     let text = value.trim();
-    let (number, pt) = if let Some(raw) = text.strip_suffix("pt") {
-        (raw.trim(), true)
-    } else {
-        (text.trim_end_matches("px").trim(), false)
-    };
-    let n: f64 = number.parse().unwrap_or(1.8);
-    (if pt { n * 4.0 / 3.0 } else { n }).clamp(0.5, 12.0)
+    let number = text
+        .strip_suffix("pt")
+        .or_else(|| text.strip_suffix("px"))
+        .unwrap_or(text)
+        .trim();
+    number.parse::<f64>().unwrap_or(1.8).clamp(0.5, 12.0)
 }
 
-/// `}` brace to the right of a sibling run.  Measured on example2.xmind:
-/// curly `M 10 1 C 46 1, 0 h/2, 36 h/2 C 0 h/2, 46 h-1, 10 h-1`, square
-/// `M 10 1 L 23 1 L 23 h-1 L 10 h-1 M 23 h/2 L 36 h/2`; both stroke `#0D0D0D`
-/// at 2px.
+/// Native 概要 brace to the right of a sibling run.  The shipped renderer
+/// (test6.xmind) draws a rounded `}` with two quadratic curves and fixed
+/// offsets: tip 10px from the group, spine 27.333px, label stub 36px:
+/// `M 10 1 Q 27.333 1, 27.333 mid Q 27.333 h-1, 10 h-1 M 27.333 mid L 36 mid`.
+/// Square legacy braces keep the older right-angle geometry.
 fn native_summary_brace(curly: bool, x: f64, y: f64, h: f64) -> String {
-    let (top, bot, mid) = (y + 1.0, y + h - 1.0, y + h / 2.0);
+    let (top, bot, mid, spine) = (y + 1.0, y + h - 1.0, y + h / 2.0, x + 27.333);
     if curly {
         format!(
-            "M {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1} C {:.1} {:.1}, {:.1} {:.1}, {:.1} {:.1}",
-            x + 10.0, top, x + 46.0, top, x, mid, x + 36.0, mid,
-            x, mid, x + 46.0, bot, x + 10.0, bot,
+            "M {:.1} {:.1} Q {:.3} {:.1}, {:.3} {:.1} Q {:.3} {:.1}, {:.1} {:.1} M {:.3} {:.1} L {:.1} {:.1}",
+            x + 10.0, top,
+            spine, top, spine, mid,
+            spine, bot, x + 10.0, bot,
+            spine, mid, x + 36.0, mid,
         )
     } else {
         format!(
@@ -2941,6 +3028,20 @@ fn place_summary_children(
     }
 }
 
+/// Bounds of a topic and every attached descendant that is actually on the
+/// canvas.  A folded branch has no placed descendants, so the result shrinks
+/// to the visible subtree — the same geometry XMind measures for 概要.
+fn collect_subtree_bounds(
+    topic: &Topic, placed: &[Placed], out: &mut Vec<(f64, f64, f64, f64)>,
+) {
+    if let Some(p) = placed.iter().find(|p| p.node.id == topic.id) {
+        out.push((p.node.x, p.node.y, p.node.x + p.node.width, p.node.y + p.node.height));
+    }
+    for group in [&topic.children, &topic.detached, &topic.callout] {
+        for kid in group { collect_subtree_bounds(kid, placed, out); }
+    }
+}
+
 /// Lay out every native 概要 topic and its brace, then append both to the
 /// stage.  Called after the main/floating trees are placed and shifted.
 fn place_native_summaries(
@@ -2955,10 +3056,16 @@ fn place_native_summaries(
         }
     }
     let Some(list) = topic.extra.get("summaries").and_then(Value::as_array) else { return; };
-    let theme_color = theme.and_then(|t| t.get("summary"))
-        .and_then(|l| l.get("properties")).and_then(|p| p.get("line-color"))
+    let theme_props = theme.and_then(|t| t.get("summary")).and_then(|l| l.get("properties"));
+    let theme_color = theme_props.and_then(|p| p.get("line-color"))
         .and_then(Value::as_str).map(theme_style::color)
         .filter(|c| c != "none");
+    let theme_width = theme_props.and_then(|p| p.get("line-width"))
+        .and_then(Value::as_str).map(summary_width_px);
+    let theme_curly = theme_props.and_then(|p| p.get("shape-class"))
+        .and_then(Value::as_str)
+        .map(|v| v.ends_with("curly") || v.ends_with("round"))
+        .unwrap_or(false);
     for item in list {
         // 概要线型 in the style panel writes these three keys on this very
         // `summaries[]` entry; the theme layer is only the fallback.
@@ -2967,33 +3074,39 @@ fn place_native_summaries(
         let frame_color = prop("line-color").map(theme_style::color)
             .filter(|c| c != "none").or_else(|| theme_color.clone())
             .unwrap_or_else(|| s("#0D0D0D"));
-        let brace_width = prop("line-width").map(summary_width_px).unwrap_or(1.8);
-        let curly = prop("shape-class").map(|v| v.ends_with("curly")).unwrap_or(false);
+        let brace_width = prop("line-width").map(summary_width_px)
+            .or(theme_width).unwrap_or(1.8);
+        let curly = prop("shape-class")
+            .map(|v| v.ends_with("curly") || v.ends_with("round"))
+            .unwrap_or(theme_curly);
         let topic_id = str_of(item.get("topicId"));
         let Some(sum) = topic.summary.iter().find(|t| t.id == topic_id) else { continue; };
         let Some((start_id, end_id)) = native_summary_range(item, &topic.children) else { continue; };
-        let (x, y, w, h) = {
-            let mut found = Vec::new();
+        // XMind wraps the *whole subtree* of the ranged siblings: the brace
+        // goes behind the deepest descendant, not right after the ranged
+        // topics themselves (FINDINGS §68, test6.xmind).
+        let (_x0, y0, x1, y1) = {
+            let mut found: Vec<(f64, f64, f64, f64)> = Vec::new();
             let mut collecting = false;
             for child in &topic.children {
                 if child.id == start_id { collecting = true; }
-                if collecting {
-                    if let Some(p) = placed.iter().find(|p| p.node.id == child.id) {
-                        found.push((p.node.x, p.node.y, p.node.x + p.node.width, p.node.y + p.node.height));
-                    }
-                }
+                if collecting { collect_subtree_bounds(child, placed, &mut found); }
                 if child.id == end_id { break; }
             }
             if found.is_empty() { continue; }
-            let (x0, y0, x1, y1) = found.iter().copied().fold(
+            found.iter().copied().fold(
                 (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
                 |(ax, ay, bx, by), (cx, cy, dx, dy)| (ax.min(cx), ay.min(cy), bx.max(dx), by.max(dy)),
-            );
-            (x0, y0, x1 - x0, y1 - y0)
+            )
         };
-        let brace_x = x + w + 10.0;
-        let brace_y = y - 3.5;
-        let brace_h = h + 7.0;
+        // Measured on the shipped renderer: the brace group's origin sits 2px
+        // past the right-most descendant, the path starts at +10, the spine is
+        // at +27.333, the stub ends at +36 and the summary topic begins 10px
+        // after the stub.  Vertically the brace covers the whole subtree with
+        // a 3.5px overhang on both ends.
+        let brace_x = x1 + 2.0;
+        let brace_y = y0 - 3.5;
+        let brace_h = (y1 - y0) + 7.0;
         frames.push(Frame {
             id: sum.id.clone(),
             kind: "summary".into(),
@@ -3012,8 +3125,8 @@ fn place_native_summaries(
             end_y: brace_y + brace_h,
         });
         let (sw, sh) = node_size(sum, 2, m);
-        let sx = x + w + 47.0;
-        let sy = y + h / 2.0 - sh / 2.0;
+        let sx = brace_x + 46.0;
+        let sy = (y0 + y1) / 2.0 - sh / 2.0;
         let mut node = make_node(sum, sx, sy, sw, sh, 2, Side::Right, branch, Some(topic.id.clone()), pal, m);
         node.style = native_summary_style(sum, branch, pal, theme);
         let (path, closed) = crate::shape::outline(&node.style.shape, sw, sh);

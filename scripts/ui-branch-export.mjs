@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Real-app verification for 「导出分支为…」/「打印分支…」: the export must be
 // cropped to the selected branch, and the PNG/PDF encoders must actually have
 // something to draw. Everything goes through the shipped app over CDP.
@@ -38,9 +39,7 @@ const send = (method, params = {}) => new Promise((done, reject) => {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 const ev = async (expression) => {
   const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });

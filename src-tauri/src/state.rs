@@ -3,6 +3,8 @@
 //! no resource directory is walked. Recovery loading and AI setup happen only
 //! after the first paint, triggered by explicit IPC commands.
 
+use crate::file_lock::OpenLock;
+use crate::focus::FocusServer;
 use crate::paths::{self, DataLayout};
 use aicompat::AiHub;
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use tauri::{AppHandle, Manager};
 use xmind_core::{compute_layout, ops, Document, Layout, Structure, ThemeId};
 use xmind_resources::ResourceStore;
 
@@ -86,6 +89,11 @@ pub struct AppState {
     pub thumbnail: Mutex<Option<Vec<u8>>>,
     /// Unknown entries from the opened .xmind, re-emitted on save.
     pub extra_files: Mutex<Vec<(String, Vec<u8>)>>,
+    /// Exclusive-open lock currently held for `current_path`, if any.
+    pub open_lock: Mutex<Option<OpenLock>>,
+    /// While a document is held, other instances can ask this window to come
+    /// to the front instead of giving up on the file.
+    pub focus: Mutex<Option<FocusServer>>,
 }
 
 const HISTORY_LIMIT: usize = 60;
@@ -99,6 +107,7 @@ impl AppState {
         if let Some(parent) = layout.recovery.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        fs::create_dir_all(&layout.locks).map_err(|e| e.to_string())?;
         // `ResourceStore::ensure` is cheap but deferred until the first image.
         let settings: Settings = fs::read_to_string(&layout.settings)
             .ok()
@@ -121,6 +130,8 @@ impl AppState {
             settings: Mutex::new(settings),
             thumbnail: Mutex::new(None),
             extra_files: Mutex::new(Vec::new()),
+            open_lock: Mutex::new(None),
+            focus: Mutex::new(None),
         })
     }
 
@@ -164,6 +175,80 @@ impl AppState {
         }
         self.redo.lock().unwrap().clear();
         self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Take the exclusive-open lock for a path without installing it yet.
+    /// `None` means this instance already holds that path, so re-opening or
+    /// saving back to the current file is always allowed. The caller installs
+    /// the returned lock only after the operation succeeds; dropping it on
+    /// failure leaves the previous lock untouched.
+    pub fn try_open_lock(&self, path: &Path) -> Result<Option<OpenLock>, String> {
+        let key = crate::file_lock::lock_key(path);
+        if let Some(held) = self.open_lock.lock().unwrap().as_ref() {
+            if held.key == key {
+                return Ok(None);
+            }
+        }
+        let lock = OpenLock::try_acquire(&self.layout.locks, path)?;
+        startup_log(&format!("exclusive open lock: {}", lock.path.display()));
+        Ok(Some(lock))
+    }
+
+    /// Take the exclusive-open lock for a path before we start using it.
+    pub fn acquire_open_lock(&self, path: &Path) -> Result<(), String> {
+        if let Some(lock) = self.try_open_lock(path)? {
+            *self.open_lock.lock().unwrap() = Some(lock);
+        }
+        Ok(())
+    }
+
+    /// Install a lock previously taken by `try_open_lock`.
+    pub fn install_open_lock(&self, lock: OpenLock) {
+        *self.open_lock.lock().unwrap() = Some(lock);
+    }
+
+    /// Publish this window as the owner of the currently held document, so a
+    /// second instance opening the same file raises it instead of starting over
+    /// with an empty map. Call after the lock is in place; a previous document's
+    /// endpoint is torn down first.
+    pub fn serve_focus(&self, app: &AppHandle) {
+        let Some(key) = self
+            .open_lock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|lock| lock.key)
+        else {
+            return;
+        };
+        {
+            // Re-opening or re-saving the same document keeps its endpoint:
+            // restarting would briefly make the window unreachable.
+            let focus = self.focus.lock().unwrap();
+            if focus.as_ref().is_some_and(|server| server.key() == key) {
+                return;
+            }
+        }
+        *self.focus.lock().unwrap() = None;
+        let handle = app.clone();
+        match FocusServer::start(&self.layout.locks, key, move || {
+            if let Some(window) = handle.get_webview_window("main") {
+                // A minimized window has to be restored first: set_focus does
+                // nothing unless the window is visible and not minimized.
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }) {
+            Ok(server) => *self.focus.lock().unwrap() = Some(server),
+            Err(error) => startup_log(&format!("focus hand-off unavailable: {error}")),
+        }
+    }
+
+    /// Release the lock when a document is closed or replaced.
+    pub fn release_open_lock(&self) {
+        *self.open_lock.lock().unwrap() = None;
+        *self.focus.lock().unwrap() = None;
     }
 
     pub fn replace_document(&self, document: Document, path: Option<PathBuf>, thumbnail: Option<Vec<u8>>) {

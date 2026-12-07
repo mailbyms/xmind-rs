@@ -60,6 +60,8 @@ pub struct DataLayout {
     /// May contain a plaintext API key — never delete or rewrite blindly.
     pub ai_config: PathBuf,
     pub log: PathBuf,
+    /// Cross-process exclusive-open lock files, keyed by canonical document path.
+    pub locks: PathBuf,
 }
 
 pub fn layout(root: &Path) -> DataLayout {
@@ -70,5 +72,6 @@ pub fn layout(root: &Path) -> DataLayout {
         resources: root.join("resources"),
         ai_config: root.join("ai.json"),
         log: root.join("startup.log"),
+        locks: root.join("locks"),
     }
 }

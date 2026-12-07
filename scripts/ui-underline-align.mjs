@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for FINDINGS §40: an 下划线 topic's rule is its *box bottom*,
 // spans the whole box, and both ends of every branch land on it.
 //
@@ -40,9 +41,7 @@ const ev = async (expression) => {
 const invoke = (cmd, args = {}) =>
   ev(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 1, mobile: false,
-});
+await pinViewport(send);
 
 const checks = [];
 const ok = (name, pass, detail = '') => checks.push({ name, pass: Boolean(pass), detail });

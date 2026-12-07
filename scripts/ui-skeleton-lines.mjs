@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for "切换骨架时第二级及以下的线条样式不会发生变化".
 //
 // Drives the *real* UI: Ctrl+N-equivalent new document → add two more levels
@@ -48,9 +49,7 @@ const invoke = (command, args = {}) => evaluate(
   `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
 );
 await new Promise((r) => ws.addEventListener('open', r));
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 1, mobile: false,
-});
+await pinViewport(send);
 await wait(300);
 
 const results = [];

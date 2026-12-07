@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Real-app verification for the full menu system: the hamburger application
 // menu, the blank-canvas context menu and the topic context menus.
 // Labels / order / separators / enabled states are diffed against the trees
@@ -34,9 +35,7 @@ const send = (method, params = {}) => new Promise((res, rej) => {
 await new Promise((r) => ws.addEventListener('open', r));
 // Pin a deterministic viewport: the desktop window may be tiny (or huge), and
 // a box-selection rectangle / toolbar click must stay inside the visible canvas.
-await send('Emulation.setDeviceMetricsOverride', {
-  width: 1500, height: 950, deviceScaleFactor: 0, mobile: false,
-}).catch(() => {});
+await pinViewport(send);
 
 const ev = async (expression) => {
   const res = await send('Runtime.evaluate', {
@@ -173,6 +172,15 @@ for (const group of ['文件', '编辑', '插入', '工具', '查看', '帮助']
     if (group === '文件') {
       expected = expected.filter((l) => l !== '最近打开');
       note = '（最近打开已上移）';
+    }
+    if (group === '插入') {
+      // 刻意偏离：多画布功能未实现，原版末尾的 ---|新画布|从主题新建画布
+      // 在 36e935e 中整体删除（见 menuModel.ts::insertElements）。
+      const tail = expected.slice(-3);
+      if (JSON.stringify(tail) === JSON.stringify(['---', '新画布', '从主题新建画布'])) {
+        expected = expected.slice(0, -3);
+      }
+      note = '（新画布 / 从主题新建画布已移除）';
     }
     if (group === '查看') {
       // 刻意偏离：ZEN / 演说 两个模式已整体删除，夹在中间的两个分隔线合并为一个。

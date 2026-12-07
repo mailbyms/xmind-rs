@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Reset the canvas to a fresh 5-topic map through the app's own menu
 // (主菜单 → 文件 → 新建), so React state and the Rust document agree.
 //
@@ -48,10 +49,7 @@ const centre = (text) => ev(`(() => {
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
 })()`);
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 await wait(300);
 
 // A leftover panel or menu would eat the hamburger click.

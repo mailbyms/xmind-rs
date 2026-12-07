@@ -1,3 +1,4 @@
+import { pinViewport } from './viewport.mjs';
 // Regression for two startup / canvas behaviours:
 //
 //   1. Every launch opens a clean, unsaved "未命名" map (central topic + four
@@ -72,10 +73,7 @@ const ok = (name, pass, detail = '') => {
   if (!pass) failures += 1;
 };
 
-const [viewW, viewH] = (process.env.VIEW_SIZE || '1500x950').split('x').map(Number);
-await send('Emulation.setDeviceMetricsOverride', {
-  width: viewW, height: viewH, deviceScaleFactor: 1, mobile: false,
-});
+const { w: viewW, h: viewH } = await pinViewport(send);
 for (let i = 0; i < 40; i += 1) {
   if (await ev('!!document.querySelector(".node") && !!document.querySelector(".scroll-x")')) break;
   await wait(250);

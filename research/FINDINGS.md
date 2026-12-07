@@ -3952,3 +3952,219 @@ markerBorderLineColor: () => white
   （Cargo.toml/Cargo.lock/package.json/package-lock.json/tauri.conf.json）。
 - package-lock 此前存在头部 0.6.4 / packages[""] 0.6.3 的不一致，本次统一为 0.6.5。
 - GitHub 操作全程使用本地 socks 代理 127.0.0.1:5080。
+- GitHub 操作全程 socks 代理 5080：git 远程虽为 SSH，但本机无 nc/socat，
+  改用 HTTPS URL + `gh auth token` + `git -c http.proxy=socks5://127.0.0.1:5080`
+  推送 main 与 tag；curl  `--socks5-hostname` 经 `uploads.github.com` 直传资产
+  成功（HTTP 201），不再需要 Actions 中转。回拉同理，sha256 校验通过。
+  提交 bfb5bc0，Release id 467096680，资产 3 个。
+
+## 66. 同一文件只允许一个实例（含窗口唤醒）
+- 独占打开：`src-tauri/src/file_lock.rs`。进程级 `File::try_lock`（OS advisory
+  lock），锁文件按规范化路径 hash 命名在 `<data>/locks/<key>.lock`；进程退出
+  自动释放，不会留下坏锁。同一实例重复打开同一路径按 key 重入放行。
+- 拒绝之后不能退回空白导图：`src-tauri/src/focus.rs`。持有方在
+  `<data>/locks/<key>.focus` 公布 `<port> <token>`（127.0.0.1 随机端口 +
+  uuid token），并起线程应答 `focus <token>`；收到请求后
+  `show → unminimize → set_focus`（tao 内部用 SetForegroundWindow + Alt 键
+  兜底抢前台）。token 防止端口复用误触发；应答在真正提窗之后才回 `ok`。
+- 第二实例的两种入口：
+  - 命令行/双击（主要场景）：`lib.rs::hand_over_startup_file` 在
+    `tauri::Builder` **之前**预取锁；拿到锁就直接持有到 `doc_open`（同 key
+    重入），拿不到则 `raise_owner` 成功后 `return`，**窗口根本不会创建**，
+    实测 96ms 退出、无 `window created: main`、CDP 端口不开。
+  - 应用内「打开」：`doc_open` 抢锁失败 → 提窗 → 返回哨兵
+    `FOCUSED_ELSEWHERE`；前端提示「已切换到那个窗口」，当前文档不变。
+  - 兜底：若持有方无端点（老版本/异常），仍回退「未命名」并提示原因。
+- 回归：`scripts/check-file-lock.mjs` 10/10（含命令行重复启动的
+  「不创建窗口/即刻返回/原窗口仍在前台」），`cargo test --workspace` 全绿
+  （focus 4 项单测），`npx tsc --noEmit`、`npm run build:app` 通过。
+
+### 66.1 跨平台核对（Windows / macOS / Linux）
+- **文件锁**：`std::fs::File::try_lock`（Rust 1.89 起稳定）在 Windows 走
+  `LockFileEx`，Unix/macOS 走 `flock`，语义一致（进程退出/崩溃即释放）。
+  `rust-version` 已提到 1.89。
+- **锁键大小写**：Windows 与 macOS 默认文件系统大小写不敏感，而 `realpath`
+  保留调用方书写的大小写，同一个文件会算出两个键。`lock_key` 现按
+  `cfg(any(windows, target_os = "macos"))` 统一小写；Linux 保持大小写敏感。
+  代价是大小写敏感的 APFS/HFS+ 卷上会误报「已占用」——宁可拒绝，不可双开。
+  已知残留：macOS 的 Unicode 规范化（NFC/NFD）别名仍可能算出不同键。
+- **启动参数**：Linux 桌面项按 `%U` 传 `file:///home/x.y.xmind`，macOS 脚本
+  亦可能如此；`cli.rs` 新增 `normalize_argument`，把 `file://`、
+  `file://localhost/` 还原为路径并做百分号解码（含 `%20`、UTF-8），Windows 上
+  额外去掉 `/C:` 前的斜杠。实测 `file:///C:/…/test5.xmind` 启动正常，
+  且与普通路径互认同一把锁（重复启动照样被提窗拒绝）。
+- **macOS 第二实例**：Finder 双击不会开新进程（LaunchServices 把事件交给已有
+  实例），所以「提窗」天然由同一实例完成；但 `open -n` / 直接运行二进制会真的
+  开第二个进程，且窗口先于 Apple Event 建好。`on_run_event` 里用
+  `claim_document` 复用同一套判定：被别人持有时 `hide()` + `app.exit(0)`，
+  不再打开第二份文档。前端 `openFromPath` 对空白未改动窗口也补了退出兜底。
+- **提窗 API**：`show → unminimize → set_focus` 三者都是 tao 的跨平台封装：
+  Windows 用 `SetForegroundWindow` + Alt 键兜底，macOS
+  `makeKeyAndOrderFront` + `activateIgnoringOtherApps`，Linux `present()`。
+  已知限制：Wayland 的焦点窃取防护可能只把窗口置顶/标为 urgent 而不抢键盘焦点；
+  NFS 上 `flock` 可能只在单机生效。
+- 验证：`cargo test -p xmind-rs` 17 项（新增 `file://` 解析 3 项、大小写锁键
+  1 项），`check-file-lock.mjs` 10/10，`tsc --noEmit`、`npm run build:app` 通过。
+  macOS/Linux 二进制本机无法交叉编译，相关分支为纯 std/Tauri 封装，按 API 契约审查。
+
+## 67. test6.xmind 渲染对齐
+
+### 67.1 对照方法
+- 原版 XMind 23.07 以 `scripts/launch-orig-xmind.py examples/test6.xmind` 启动，
+  CDP 9222；本应用用隔离 `XMIND_RS_DATA_DIR` + `WEBVIEW2_USER_DATA_FOLDER` +
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223` 启动。
+  两者都在 1500×950 视口截图；本应用右侧格式面板占位，缩放 69% vs 原版 65%，
+  所以只比较主题/标签/括号的布局单位，不比较屏幕绝对坐标。
+- `target/verify/test6/compare-nodes.mjs` 按 topic id 对齐两边的盒宽/高、
+  `foreignObject` 文字宽高、颜色；`compare-labels.mjs` 对照 14 个标签胶囊。
+- 三方页面：`target/verify/test6/comparison.html`（原版 / 修复前 / 修复后）。
+
+### 67.2 原版实测值与修正
+- **字体宽度**：原版主题用 `NeverMind`，标签用 `Helvetica, Arial`。用原版页里
+  `ctx.font = "1000px …"; measureText` 导出 ASCII 32..126 的 advance 表，写进
+  `layout.rs` 的 `NEVERMIND_ADVANCE` / `ARIAL_ADVANCE`；CJK 仍按 1em。
+  旧比例（数字 0.42、其他拉丁 0.55）让 `* 3` 这类短主题和 13px 标签严重偏宽/偏窄。
+- **盒宽下限**：原版没有 72px 下限：`* 3` 是 31px（19px 文字 + 12px padding），
+  `* 39` 是 39px。下限改为 24px；140×140 图片卡片去掉额外 6px slack 后恢复 178px。
+- **边框计入盒**：`border-line-width: 2pt` 的主题在原版是 `207×33` 而不是
+  `207×31`，所以 `node_size()` 把 `to_px(border)` 加进宽和高。
+- **字色**：
+  - 二级主题在 20% 分支色 wash 上把 HSL 明度钉到 20% 并保留 H/S：
+    `#F9423A → #620703`、`#00BC7B → #006642`、`#486AFF → #001266`。
+    旧的 RGB×0.4 会偏灰褐（`#641A17`）。
+  - 一级主题的黑白决策 YIQ 阈值是 ~120，不是 150：`#00BC7B`（YIQ 124）
+    在原版是黑字，旧实现给了白字。
+- **标签胶囊**：Arial 13px、24px 高、13px 水平 chrome、3px 间距、顶部 4px；
+  行按主题的 `fo:text-align` 对齐（test6 的 mainTopic 是 left，旧实现永远居中）。
+  14 个标签的宽度与原版差均 <1px。
+- **原生概要括号**：原版 `summaryShape.round` 是两段 Q 曲线，
+  `M 10 1 Q 27.333 1, 27.333 mid Q 27.333 h-1, 10 h-1 M 27.333 mid L 36 mid`，
+  `stroke-width="2"`。旧实现把它当直角折线、1.8px；现在识别 `round`/`curly`，
+  `line-width: 2pt` 按 2px（与 §24 一致）。
+  **但这里只修了括号外观；test6 真正的差异是括号的位置，见 §68。**
+
+### 67.3 修正结果
+- 42 个可比主题里，盒宽差从最大 45px（`* 3`）收敛到 <1px；字色差 <1 个色阶。
+- `ui-render-align.mjs` 51/51、`ui-skeleton-lines.mjs` 17/17、
+  `ui-export-raster.mjs` ALL PASS；`cargo test --workspace --locked`、
+  `npx tsc --noEmit`、`npm run build:app` 全通过。
+- 残余：0.3–0.7px 行盒高差（原版按字形给 foreignObject 高度，本应用统一 1.333em），
+  以及截图缩放不同带来的视口占位差异；未声称像素级一致。
+
+## 68. 原生概要括号的锚点：整棵子树，而非 range 内兄弟（test6.xmind）
+
+### 68.1 用户纠正
+§67 把括号的形状/线宽当成了主要差异，其实 test6 真正的问题是**位置**。
+旧实现用 `summaries[].range` 那几个直接兄弟的包围盒定位括号；当这些兄弟
+还有更深的子主题时，括号和概要主题会插在孙主题**前面**，压住右侧的三级
+主题与 `* N` 计数节点。原版始终把括号放在范围子树**最低一级可见子主题
+之后**。
+
+### 68.2 原版实测（CDP 9222：`summary-body:*` transform + `topic-node:*` 几何）
+| 分支 | range | 直接兄弟 x1 | 全部后代 x1 | 括号 group tx | ty / path 高 | 概要主题 x |
+|---|---|---|---|---|---|---|
+| 卖出→康硕电气 | (0,1) | 595 | **854** | 854 | -279.5 / 181 | 900 |
+| 买入←恒鸿达 | (0,2) | 618 | 618 | 620 | -62.5 / 124 | — |
+| 卖出→上海爱护网 | (0,3) | 689 | **746** | 746 | 97.5 / 149 | 792 |
+
+- 括号 group 的 tx ≈ 子树 `max(x+w)`（普通文本节点留 2px，`* N` 叶节点为 0）；
+  path 局部起点 +10、脊柱 +27.333、标签 stub 终点 +36，概要主题左边缘 = tx+46。
+- 垂直：`ty = 子树 y0 − 4`，path 高 ≈ `(y1−y0)+7`；概要主题中心 = `(y0+y1)/2`。
+  例如康硕分支子树 y 是 -275.5..-101.5，括号覆盖 -278.5..-98.5。
+- 折叠分支的后代不在 DOM 中，所以 bbox 只收**实际可见**的节点。
+
+### 68.3 实现（`crates/xmind-core/src/layout.rs`）
+- 新增 `collect_subtree_bounds()`：按 `children/detached/callout` 递归，只收
+  `placed` 里确实存在的节点（自动适配折叠）。
+- `place_native_summaries()` 的 bbox 从「range 内直接兄弟」换成「这些兄弟 +
+  全部可见后代」；`brace_x = x1 + 2`（旧 `x1_direct + 10`），
+  `brace_y = y0 − 3.5`，`brace_h = (y1−y0)+7`。
+- 概要主题 `sx = brace_x + 46`（旧 `x1_direct + 47`），
+  `sy = (y0+y1)/2 − sh/2`。stage 宽高按 nodes 包围盒自动扩展，无需额外处理。
+- 只改原生概要；`build_decorations()` 的 legacy `summaryRange` 路径保持原样，
+  避免影响本应用旧文档与 `decor.rs` 的范围手柄断言。
+
+### 68.4 验证
+- 新增 `scripts/ui-summary-brace.mjs`：只从 `doc_layout` 推导 range 子树，断言
+  括号 x/上下沿、概要主题 x/垂直居中；`CDP_PORT=9223 node scripts/ui-summary-brace.mjs`
+  18 项 ALL PASS，其中 2 个样例确实有更深后代（康硕 direct 841.7 → all 1321.2、
+  爱护网 1007.2 → 1093.8，本应用坐标系）。
+- `cargo test --workspace --locked`、`npm run build:app`（含 `tsc --noEmit`）、
+  `ui-render-align.mjs` 51/51、`ui-skeleton-lines.mjs` 17/17、
+  `ui-export-raster.mjs` ALL PASS、`ui-marquee-summary.mjs` ALL PASS。
+- 对照截图：`target/verify/test6/orig.png` 与 `ours-brace-fix.png`。
+
+## 69. 回归脚本的 CDP 视口把格式侧栏裁掉（2026-12-07）
+
+### 69.1 现象与误判
+用户截图：窗口 2818×1658 物理像素（= `tauri.conf.json` 的 1410×829 CSS @ DPR2），
+右侧「样式」栏只剩约 353 物理像素可见，下拉框 / spinner / 输入框右半被切掉，
+文档是「未命名」5 节点（正是 `new-doc.mjs` 刚跑完的状态）。
+
+之前两轮排查没复现，是因为**用另一个 CDP 会话**去读
+`aside.fp.getBoundingClientRect()`：CSS 宽度始终是 `268px`，
+`right === innerWidth`，看起来完全正常。但 `Emulation` 覆盖是**会话级**的——
+脚本自己的会话里 `innerWidth=1500`，另一个会话看到的是真实 `1410`。
+必须在**设置覆盖的同一个会话**里量，且要跟 `outerWidth`（真实窗口）比，
+而不是跟 `innerWidth` 比。
+
+### 69.2 同会话实测（CDP 9234）
+| 覆盖参数 | innerWidth | outerWidth | `.fp.right` | 被裁 |
+|---|---|---|---|---|
+| `1500x950 / dsf=1`（旧回归脚本） | 1500 | 1411 | 1500 | **89 CSS px**（178 物理 px） |
+| 同上 + `dontSetVisibleSize:true` | 1500 | 1411 | 1500 | 89 CSS px（无效） |
+| `1410x829 / dsf=1`（钳到真实窗口） | 1410 | 1411 | 1410 | 0 |
+| `clearDeviceMetricsOverride` | 1410 | 1411 | 1410 | 0（dpr 回到 2） |
+
+- WebView2 **不会**把比窗口大的模拟视口缩放到窗口里，右侧多出的 90 CSS px
+  直接被裁；`268px` 的面板因此只剩约 178px 可见，与截图的 353 物理像素吻合。
+- 18 个 UI 回归脚本硬编码 `1500x950`（或 `VIEW_SIZE` 默认同值），而窗口是
+  1410×829；覆盖只在脚本运行期间生效，WS 一关就恢复 → 用户看到的是「有时」不正常。
+- `Page.captureScreenshot` 抓的是模拟视口而非物理窗口，所以截图类脚本
+  （`shot-*`、`probe-orig-*`）保持 1500×950 不受影响。
+
+### 69.3 修复
+- 新增 `scripts/viewport.mjs::pinViewport(send)`：先 `clearDeviceMetricsOverride`，
+  读真实 `innerWidth/innerHeight`，把模拟视口钳制到**不超过**真实窗口
+  （`VIEW_SIZE` 仍可指定更小值，但不能更大），再
+  `setDeviceMetricsOverride({width,height,deviceScaleFactor:1,mobile:false})`；
+  末尾内置断言 `innerWidth <= outerWidth+1`，超出直接抛错。
+- 18 个回归/辅助脚本（`ui-*.mjs`、`new-doc.mjs`、`open-sample.mjs`）统一改用
+  `pinViewport(send)`，需要坐标的脚本用返回的 `{w,h}`。
+- 新增 `scripts/ui-panel-fit.mjs`：5 项断言（视口钉住真实窗口、布局视口适配
+  可见窗口、`aside.fp` 存在 / 268px / 右边缘不超出 `outerWidth`），可带参数输出截图。
+- 顺带修两处与本次无关的陈旧断言：
+  - `ui-toolbar-pop.mjs` 仍断言标签胶囊 `23px`，§67 已按原版改为 `24px`；
+  - `ui-menus.mjs` 未记录 `36e935e` 删除多画布（`---|新画布|从主题新建画布`）这一
+    刻意偏离，导致「插入」子菜单一直红。
+- **排查要点**：判断侧栏是否被裁，绝不能只看 `getBoundingClientRect().width`，
+  必须比较 `.fp.right` 与 `outerWidth`（真实窗口）。
+
+### 69.4 验证
+- `node --check` 全部改动脚本通过；`ui-panel-fit.mjs` ALL PASS：
+  `pinned=1410x829`、`inner=1410 outer=1411`、`.fp x=1142 right=1410 w=268 clipped=0px`；
+  修复后截图 `target/verify/panel-flow/after-fix.png` 中所有下拉/spinner/输入框完整可见。
+- 按文档顺序重跑 17 步 UI 回归链：15 步 PASS（含 `ui-render-align` 51/51、
+  `ui-skeleton-lines` 17/17、`ui-export-raster`、`ui-menus`、`ui-toolbar-pop`、
+  `ui-summary-brace`、`ui-panel-fit`）。剩余 2 项经对照确认为**非本次改动**：
+  `ui-startup-scrollbars` 单独按前置条件（干净实例 + `XMIND_RS_DATA_DIR` +
+  recovery 快照 + `test1.xmind` 参数）跑 20 项 ALL PASS，链里那 1 项是时序抖动；
+  `ui-marquee-summary` 的 Ctrl+点击增量选择偶发 2 项红，用 `git show HEAD`
+  的旧 1500×950 脚本在同一实例上同样失败，与视口钳制无关。
+
+## 70. v0.6.6 发布
+- 内容：§66 单实例独占打开 + 窗口唤醒与 `file://` 启动参数、§67/§68
+  test6 原版渲染对齐（含概要括号锚点）、§69 回归视口修复；应用图标渐变
+  终点按用户要求定为 `#FB6129`，起点 `#5570DE`。
+- 版本同步 5 处：`Cargo.toml`、`Cargo.lock`（5 个 workspace crate，
+  外部依赖 `objc2`/`socket2` 的 0.6.5 不动）、`package.json`、
+  `package-lock.json`（2 处）、`src-tauri/tauri.conf.json`。
+  换图标后 `touch src-tauri/build.rs`，避免 tauri-build 不监听图标文件。
+- 验证：`cargo test --workspace --locked` 104 项全过、`npx tsc --noEmit`、
+  `npm run build:app`；exe FileVersion/ProductVersion 均 0.6.6。
+- 资产：`target/release-assets/xmind-rs-0.6.6-windows-x64.exe`、
+  同名 zip（exe + README.txt + 两份 OFL 许可）、`SHA256SUMS.txt`；
+  `sha256sum -c` 两项 OK，zip 内 exe 与独立 exe 哈希一致。
+- `examples/test5.xmind`、`examples/test6.xmind` 仍是本地验证样本，按惯例
+  不进发布提交。
+

@@ -333,34 +333,35 @@ fn svg_marker_row(node: &LaidOutNode, out: &mut String) {
     }
 }
 
-/// Labels are the 23px pills the canvas draws under the topic box.  Their
-/// geometry comes from the layout (`label_chips`), so the export matches the
-/// screen — including the wrapping and the ellipsis on over-long labels.
+/// Labels are the 24px Arial pills the canvas draws under the topic box.
+/// Their geometry comes from the layout (`label_chips`), so the export matches
+/// the screen — including the wrapping and the ellipsis on over-long labels.
 fn svg_labels(node: &LaidOutNode, out: &mut String) {
     for (index, chip) in node.label_chips.iter().enumerate() {
         let Some(label) = node.labels.get(index) else { continue };
         let x = node.x + chip.x;
         let y = node.y + chip.y;
         out.push_str(&format!(
-            "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"23\" rx=\"8\" \
+            "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"24\" rx=\"8\" \
              fill=\"#fff\" fill-opacity=\"0.7\" stroke=\"#000\" stroke-opacity=\"0.1\"/>\n",
             w = chip.width,
         ));
         // SVG text has no ellipsis: cut the string where the ink would leave
-        // the chip (13px CJK ≈ 1em, ASCII ≈ 0.55em).
+        // the chip (13px CJK ≈ 1em, Arial ASCII ≈ 0.556em).
         let limit = (chip.width - 12.0).max(0.0);
         let mut used = 0.0;
         let mut shown = String::new();
         for ch in label.chars() {
-            let w = 13.0 * if ch.is_ascii() { 0.55 } else { 1.0 };
+            let w = if ch.is_ascii() { 13.0 * 0.556 } else { 13.0 };
             if used + w > limit { shown.push('…'); break; }
             used += w;
             shown.push(ch);
         }
         out.push_str(&format!(
             "<text x=\"{tx:.1}\" y=\"{ty:.1}\" fill=\"#000\" fill-opacity=\"0.5\" \
-             font-size=\"13\">{}</text>\n",
-            xml_escape(&shown), tx = x + 6.0, ty = y + 16.0,
+             font-family=\"Arial, Helvetica, sans-serif\" font-size=\"13\" \
+             text-anchor=\"middle\">{}</text>\n",
+            xml_escape(&shown), tx = x + chip.width / 2.0, ty = y + 16.5,
         ));
     }
 }
