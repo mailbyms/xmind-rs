@@ -16,7 +16,8 @@ mod state;
 
 use state::{startup_log, AppState};
 use std::path::Path;
-use tauri::Manager;
+use std::sync::atomic::Ordering;
+use tauri::{Emitter, Manager};
 
 /// Outcome of claiming a document for this process.
 enum Claim {
@@ -100,7 +101,7 @@ pub fn run() {
         return;
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
@@ -111,6 +112,7 @@ pub fn run() {
             commands::app_clear_recent,
             commands::app_log,
             commands::app_quit,
+            commands::app_confirm_close,
             commands::doc_new,
             commands::doc_restore,
             commands::doc_save_recovery,
@@ -183,61 +185,212 @@ pub fn run() {
             }
             Ok(())
         })
+        // 退出前确认：窗口关闭（标题栏关闭按钮、Alt+F4、任务栏、macOS 红点）
+        // 时文档有未保存改动就拦下来，交给前端弹「保存 / 不保存 / 取消」。
+        // 没改动或用户已确认时直接放行。
+        .on_window_event(|window, event| {
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+                return;
+            };
+            let state = window.state::<AppState>();
+            if state.close_confirmed.load(Ordering::Relaxed)
+                || !state.dirty.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            api.prevent_close();
+            if window.emit("close-requested", ()).is_err() {
+                // No renderer to ask: never trap the window.
+                state.close_confirmed.store(true, Ordering::Relaxed);
+                let _ = window.destroy();
+            }
+        });
+
+    // macOS 默认菜单的「退出」直接调用 NSApp terminate，绕过了窗口的
+    // CloseRequested 和 RunEvent::ExitRequested；换成自己接管的菜单，让
+    // Cmd+Q 也先走未保存检查。
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(build_macos_menu)
+        .on_menu_event(|app, event| {
+            if event.id() == "quit" {
+                request_user_exit(app);
+            }
+        });
+
+    builder
         .build(tauri::generate_context!())
         .expect("failed to build xmind-rs")
         .run(on_run_event);
 }
 
-/// macOS Finder "Open with" delivers the file as an Apple Event, which Tauri
-/// surfaces as `RunEvent::Opened` — NOT as argv (that is the Windows path,
-/// already handled in `cli.rs`). Handle both the cold-start case (webview not
-/// ready yet) and the already-running case (webview listening for "opened").
+/// macOS 应用菜单：复制 Tauri 默认菜单，只把预定义 Quit 换成自定义项 `quit`。
 #[cfg(target_os = "macos")]
-fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
-    use tauri::Emitter;
+fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
-    if let tauri::RunEvent::Opened { urls } = event {
-        for url in urls {
-            // file:// URL -> filesystem path.
-            let Ok(path) = url.to_file_path() else {
-                startup_log(&format!("ignored non-file open URL: {url}"));
-                continue;
-            };
-            if !cli::is_openable_file(&path) {
-                startup_log(&format!("ignored unsupported open file: {}", path.display()));
-                continue;
-            }
-            startup_log(&format!("opened file via Finder: {}", path.display()));
-            let path_string = path.to_string_lossy().to_string();
-            if let Some(state) = app.try_state::<AppState>() {
-                // A second process (`open -n`, a direct binary launch, or a
-                // script) may receive the same file. Its window already exists
-                // by now, so it cannot vanish before first paint like the argv
-                // path — hide it and leave at once instead of opening a
-                // duplicate copy of a document that another window owns.
-                if matches!(claim_document(&state, &path), Claim::Duplicate) {
-                    startup_log(&format!(
-                        "another window owns {}; raised it, closing this launch",
-                        path.display()
-                    ));
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.hide();
-                    }
-                    app.exit(0);
-                    return;
-                }
-                // Cold start: the frontend reads startup_file through
-                // app_info once the webview is ready.
-                *state.startup_file.lock().unwrap() = Some(path);
-            }
-            // Already running: the frontend listens for this event.
-            // Harmless when no webview is listening yet.
-            let _ = app.emit("opened", path_string);
-        }
+    let pkg_info = app.package_info();
+    let config = app.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        format!("退出 {}", pkg_info.name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+
+    let app_menu = Submenu::with_items(
+        app,
+        pkg_info.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(about_metadata))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app, None)?],
+    )?;
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    let help_menu = Submenu::with_items(app, "Help", true, &[])?;
+
+    Menu::with_items(
+        app,
+        &[&app_menu, &edit_menu, &view_menu, &window_menu, &help_menu],
+    )
+}
+
+/// 菜单「退出」：有未保存改动时弹确认，否则直接退出。
+#[cfg(target_os = "macos")]
+fn request_user_exit(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        app.exit(0);
+        return;
+    };
+    if state.close_confirmed.load(Ordering::Relaxed) || !state.dirty.load(Ordering::Relaxed) {
+        app.exit(0);
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.emit("close-requested", ());
     }
 }
 
-/// Windows and Linux deliver "open with" through argv, so there is no run-loop
-/// event to react to; the signature keeps the `.run()` call site identical.
-#[cfg(not(target_os = "macos"))]
-fn on_run_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}
+/// Run-loop events:
+///
+/// * macOS Finder "Open with" delivers the file as an Apple Event, which Tauri
+///   surfaces as `RunEvent::Opened` — NOT as argv (that is the Windows/Linux
+///   path, already handled in `cli.rs`). Handle both the cold-start case
+///   (webview not ready yet) and the already-running case (webview listening
+///   for "opened").
+/// * `RunEvent::ExitRequested` (Cmd+Q / dock "Quit" on macOS) bypasses the
+///   window's `CloseRequested`, so the unsaved-changes guard lives here too.
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Opened { urls } => {
+            for url in urls {
+                // file:// URL -> filesystem path.
+                let Ok(path) = url.to_file_path() else {
+                    startup_log(&format!("ignored non-file open URL: {url}"));
+                    continue;
+                };
+                if !cli::is_openable_file(&path) {
+                    startup_log(&format!("ignored unsupported open file: {}", path.display()));
+                    continue;
+                }
+                startup_log(&format!("opened file via Finder: {}", path.display()));
+                let path_string = path.to_string_lossy().to_string();
+                if let Some(state) = app.try_state::<AppState>() {
+                    // A second process (`open -n`, a direct binary launch, or a
+                    // script) may receive the same file. Its window already exists
+                    // by now, so it cannot vanish before first paint like the argv
+                    // path — hide it and leave at once instead of opening a
+                    // duplicate copy of a document that another window owns.
+                    if matches!(claim_document(&state, &path), Claim::Duplicate) {
+                        startup_log(&format!(
+                            "another window owns {}; raised it, closing this launch",
+                            path.display()
+                        ));
+                        state.close_confirmed.store(true, Ordering::Relaxed);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                        app.exit(0);
+                        return;
+                    }
+                    // Cold start: the frontend reads startup_file through
+                    // app_info once the webview is ready.
+                    *state.startup_file.lock().unwrap() = Some(path);
+                }
+                // Already running: the frontend listens for this event.
+                // Harmless when no webview is listening yet.
+                let _ = app.emit("opened", path_string);
+            }
+        }
+        // `code: None` means the exit came from the user/OS (Cmd+Q), not from
+        // our own `app.exit(0)` (duplicate launch). Only the former needs the
+        // unsaved-changes prompt; the latter is already confirmed.
+        tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            if state.close_confirmed.load(Ordering::Relaxed)
+                || !state.dirty.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            api.prevent_exit();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+                let _ = window.emit("close-requested", ());
+            }
+        }
+        _ => {}
+    }
+}

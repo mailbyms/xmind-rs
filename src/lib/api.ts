@@ -12,7 +12,7 @@ import type {
 let readOnly = false;
 
 const READ_ONLY_ALLOW = new Set([
-  'app_info', 'app_log', 'app_set_active_sheet', 'app_quit',
+  'app_info', 'app_log', 'app_set_active_sheet', 'app_quit', 'app_confirm_close',
   'doc_open', 'doc_save', 'doc_save_recovery', 'doc_export', 'doc_export_branch',
   'doc_branch_svg', 'doc_write_bytes', 'doc_layout',
   'doc_focus_branch', 'doc_toggle_fold', 'doc_set_fold', 'doc_fold_all',
@@ -50,6 +50,8 @@ export const api = {
   log: (message: string) => call<void>('app_log', { message }),
   /** 关闭本实例（文件属于另一个窗口时，启动流程会直接退出）。 */
   quit: () => call<void>('app_quit'),
+  /** 用户已在「保存更改」提示里做出选择，放行这次关闭。 */
+  confirmClose: () => call<void>('app_confirm_close'),
   setTheme: (theme: ThemeId) => call<Snapshot>('app_set_theme', { theme }),
   setActiveSheet: (index: number) => call<Snapshot>('app_set_active_sheet', { index }),
   clearRecent: () => call<Snapshot>('app_clear_recent'),

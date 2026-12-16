@@ -189,6 +189,8 @@ export default function App() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   /** In-app stand-ins for the original's small non-editor dialogs. */
   const [dialog, setDialog] = useState<{ title: string; lines: string[] } | null>(null);
+  /** 关闭窗口时文档有未保存改动：显示「保存 / 不保存 / 取消」。 */
+  const [quitPrompt, setQuitPrompt] = useState(false);
   const [inputDialog, setInputDialog] = useState<{
     title: string; label: string; value: string; onSubmit: (value: string) => void;
   } | null>(null);
@@ -347,6 +349,23 @@ export default function App() {
       }
     })();
   }, [commit, notify, select]);
+
+  // 退出前确认：Rust 在窗口关闭 / 系统退出且文档有改动时拦下请求，转到这里。
+  // 未改动时 Rust 直接放行，不会发这个事件。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    // Rust only emits this after checking the authoritative dirty flag, so
+    // trust the event instead of the (possibly one tick stale) snapshot.
+    void listen('close-requested', () => {
+      if (cancelled) return;
+      setQuitPrompt(true);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    }).catch(() => undefined);
+    return () => { cancelled = true; unlisten?.(); };
+  }, []);
 
   // macOS: Finder "Open with" on an already-running instance arrives as an
   // Apple Event -> RunEvent::Opened on the Rust side -> this event.
@@ -568,8 +587,8 @@ export default function App() {
     }
   }, [commit, notify, select]);
 
-  const saveFile = useCallback(async (asNew: boolean) => {
-    if (savingRef.current) return;
+  const saveFile = useCallback(async (asNew: boolean): Promise<boolean> => {
+    if (savingRef.current) return false;
     savingRef.current = true;
     setSaving(true);
     try {
@@ -580,15 +599,31 @@ export default function App() {
           defaultPath: '未命名思维导图.xmind',
           filters: [{ name: 'XMind 文件', extensions: ['xmind'] }],
         });
-        if (!chosen) return;
+        if (!chosen) return false;
         path = chosen;
       }
       const result = await api.save(path);
       commit(result);
       notify('已保存为 XMind 兼容文件');
-    } catch (error) { notify(`保存失败：${String(error)}`); }
+      return true;
+    } catch (error) { notify(`保存失败：${String(error)}`); return false; }
     finally { savingRef.current = false; setSaving(false); }
   }, [commit, notify]);
+
+  /** 退出提示里选「不保存」：丢弃改动直接关闭。 */
+  const discardAndQuit = useCallback(() => {
+    setQuitPrompt(false);
+    void api.confirmClose().catch((error) => notify(`退出失败：${String(error)}`));
+  }, [notify]);
+
+  /** 退出提示里选「保存」：保存成功才关闭；取消保存对话框或失败则留在编辑器。 */
+  const saveAndQuit = useCallback(async () => {
+    const saved = await saveFile(false);
+    if (!saved) return;
+    setQuitPrompt(false);
+    try { await api.confirmClose(); }
+    catch (error) { notify(`退出失败：${String(error)}`); }
+  }, [saveFile, notify]);
 
   const newFile = useCallback(async () => {
     if (snapshotRef.current?.dirty && !window.confirm('当前导图尚未保存，确定新建吗？')) return;
@@ -1089,6 +1124,7 @@ export default function App() {
       const cmd = (action: string) => { event.preventDefault(); void run(action, { id: selected }); };
 
       if (event.key === 'Escape') {
+        if (quitPrompt) { setQuitPrompt(false); return; }
         if (inputDialog) { setInputDialog(null); return; }
         if (dialog) { setDialog(null); return; }
         if (contextMenu) { setContextMenu(null); return; }
@@ -1103,6 +1139,8 @@ export default function App() {
         else if (selectedIds.length > 1) select(selected);
         return;
       }
+      // 退出确认框开着时，除 Esc 外不让快捷键穿透到画布。
+      if (quitPrompt) return;
       if (mod && alt && key === 'n') fire('insert.sheet');
       else if (mod && alt && key === 'c') fire('edit.copyStyle');
       else if (mod && alt && key === 'v') fire('edit.pasteStyle');
@@ -1154,7 +1192,7 @@ export default function App() {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [selected, selectedIds, selectedDecor, linkFrom, hrefFrom, renameTarget,
-    menuOpen, contextMenu, dialog, inputDialog, toolbarPop, run, startLink, addRange, saveFile, openFile,
+    menuOpen, contextMenu, dialog, inputDialog, quitPrompt, toolbarPop, run, startLink, addRange, saveFile, openFile,
     newFile, notify, select, doAction, deleteSelection, markerChipPop, selectedImage]);
 
   const setStructure = async (structure: Structure) => {
@@ -1663,6 +1701,21 @@ export default function App() {
               {dialog.lines.map((line, index) => <div key={index}>{line}</div>)}
             </div>
             <div className="rename-actions"><button className="primary" onClick={() => setDialog(null)}>确定</button></div>
+          </div>
+        </div>
+      )}
+      {quitPrompt && (
+        <div className="modal-backdrop" onPointerDown={() => setQuitPrompt(false)}>
+          <div className="info-dialog quit-dialog" onPointerDown={(event) => event.stopPropagation()}>
+            <div className="rename-title">是否保存对「{docLabel(snapshot?.path)}」的更改？</div>
+            <div className="info-lines">
+              <div>文档已被修改。如果不保存，你做出的更改将会丢失。</div>
+            </div>
+            <div className="rename-actions">
+              <button onClick={() => setQuitPrompt(false)}>取消</button>
+              <button onClick={discardAndQuit}>不保存</button>
+              <button className="primary" disabled={saving} onClick={() => void saveAndQuit()}>保存</button>
+            </div>
           </div>
         </div>
       )}

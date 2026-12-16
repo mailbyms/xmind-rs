@@ -4188,3 +4188,32 @@ markerBorderLineColor: () => white
   本机 SOCKS→SSH 代理脚本因 ProxyCommand 通道不稳定弃用，git push 走已可用的
   SSH 密钥直连；REST API 与下载仍走 SOCKS `127.0.0.1:5080`。
 
+
+## 71. 退出前未保存检查（未发布）
+- 唯一判据是后端 `AppState.dirty`（前端快照可能晚一拍，不可作为放行依据）。
+- 拦截点：
+  - 窗口关闭（标题栏关闭按钮、Alt+F4、任务栏关闭、macOS 红点/⌘W）：
+    `Builder::on_window_event` 收到 `WindowEvent::CloseRequested`，`dirty`
+    且未确认时 `prevent_close()` 并向前端发 `close-requested`。
+  - 应用级退出：`RunEvent::ExitRequested { code: None, .. }`（最后一个窗口
+    销毁 / 系统退出请求）同样拦截，`prevent_exit()` + 提窗 + 发事件。
+  - macOS ⌘Q / 程序坞「退出」走 `NSApp terminate`，不经过上面两条；把默认菜单
+    换成自建菜单（复制 Tauri `Menu::default`），预定义 Quit 换成 id=`quit` 的
+    菜单项，由 `on_menu_event` 调 `request_user_exit` 走同一套检查。
+  - 内部强制退出（重复启动交给原窗口的 `app_quit`、macOS Opened 重复路径）
+    先置 `close_confirmed=true` 再 `app.exit(0)`，永不弹提示。
+- 前端：监听 `close-requested` → `quitPrompt` 模态框「取消 / 不保存 / 保存」。
+  - 保存：复用 `saveFile(false)`（未命名会弹保存对话框；取消或失败则留在编辑器），
+    成功后才 `app_confirm_close`。
+  - 不保存：直接 `app_confirm_close`（后端置 `close_confirmed` 后 `window.close()`
+    再次触发 CloseRequested，此时放行）。
+  - 取消 / Esc / 点遮罩：只关提示框。
+  - 只读模式：`app_confirm_close` 加入前端白名单；后端 `doc_save` 本就不受只读限制，
+    实测只读下「保存并退出」可写入。
+- 兜底：`window.emit` 失败（无渲染进程）时直接放行关闭，绝不把窗口锁死。
+- 回归：`scripts/check-close-guard.mjs` 20/20（自启隔离实例：干净直接退、取消、
+  不保存不落盘、保存落盘、未命名文案、只读保存）；`cargo test -p xmind-rs` 17 项、
+  `tsc --noEmit`、`npm run build:app` 通过。另用 `CloseMainWindow()`（WM_CLOSE）
+  实测系统关闭同样弹提示。
+- 跨平台核对：菜单代码只在 macOS 分支启用，但已在 Windows 上临时去掉 `cfg`
+  做 `cargo check` 通过（API 均为 Tauri 桌面通用接口）。

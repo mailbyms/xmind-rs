@@ -220,11 +220,31 @@ pub fn app_log(message: String) {
 /// another window: that window has already been raised, so this one has nothing
 /// to show. The window is hidden first so the user does not see it blink.
 #[tauri::command]
-pub fn app_quit(app: tauri::AppHandle) {
+pub fn app_quit(state: State<'_, AppState>, app: tauri::AppHandle) {
+    // Internal exit (duplicate launch / another window owns the file): never
+    // ask about saving, just leave.
+    state
+        .close_confirmed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
     app.exit(0);
+}
+
+/// The user answered the unsaved-changes prompt (保存 / 不保存): let the next
+/// close request through without asking again.
+#[tauri::command]
+pub fn app_confirm_close(state: State<'_, AppState>, app: tauri::AppHandle) {
+    state
+        .close_confirmed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let _ = window.close();
+        }
+        None => app.exit(0),
+    }
 }
 
 // ---------------------------------------------------------------------------

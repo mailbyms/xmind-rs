@@ -373,6 +373,9 @@ textarea.tie-input { min-height: 88px; line-height: 1.5; }
 }
 .info-lines { font-size: 12px; line-height: 1.9; color: var(--text-dim); }
 .info-lines > div { border-bottom: 1px solid var(--line-soft); }
+.quit-dialog { width: 380px; }
+.quit-dialog .info-lines > div { border-bottom: 0; padding: 0; }
+.rename-actions button:disabled { opacity: .5; cursor: default; }
 
 .window-controls {
   position: absolute; top: 1px; right: 0; width: var(--ctrl-w); height: 21px;

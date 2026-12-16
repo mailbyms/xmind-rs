@@ -94,6 +94,9 @@ pub struct AppState {
     /// While a document is held, other instances can ask this window to come
     /// to the front instead of giving up on the file.
     pub focus: Mutex<Option<FocusServer>>,
+    /// Set once the user confirmed closing with unsaved changes (or the app is
+    /// force-quitting itself). The close/exit guards let the next request pass.
+    pub close_confirmed: AtomicBool,
 }
 
 const HISTORY_LIMIT: usize = 60;
@@ -132,6 +135,7 @@ impl AppState {
             extra_files: Mutex::new(Vec::new()),
             open_lock: Mutex::new(None),
             focus: Mutex::new(None),
+            close_confirmed: AtomicBool::new(false),
         })
     }
 
