@@ -11,6 +11,7 @@ mod cli;
 mod commands;
 mod file_lock;
 mod focus;
+mod mac_keys;
 mod paths;
 mod state;
 
@@ -113,6 +114,7 @@ pub fn run() {
             commands::app_log,
             commands::app_quit,
             commands::app_confirm_close,
+            mac_keys::mac_keys_editing,
             commands::doc_new,
             commands::doc_restore,
             commands::doc_save_recovery,
@@ -183,6 +185,10 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 startup_log(&format!("window created: {}", window.label()));
             }
+            // macOS：菜单的 key equivalent 会先于 WebView 吃掉 ⌘ 组合键，
+            // 装本地事件监视器把应用自己的快捷键转给前端（见 mac_keys.rs）。
+            #[cfg(target_os = "macos")]
+            mac_keys::install(app.handle());
             Ok(())
         })
         // 退出前确认：窗口关闭（标题栏关闭按钮、Alt+F4、任务栏、macOS 红点）
@@ -300,9 +306,9 @@ fn build_macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
     )
 }
 
-/// 菜单「退出」：有未保存改动时弹确认，否则直接退出。
+/// 菜单「退出」/ macOS 监视器里的 ⌘Q：有未保存改动时弹确认，否则直接退出。
 #[cfg(target_os = "macos")]
-fn request_user_exit(app: &tauri::AppHandle) {
+pub(crate) fn request_user_exit(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         app.exit(0);
         return;

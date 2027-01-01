@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { api, isFocusedElsewhere, setReadOnly, type Action } from '../lib/api';
+import { installMacKeyBridge, isMacPlatform } from '../lib/macKeys';
 import { addMarkerExclusive, MARKERS } from '../lib/markers';
 import type { MapCanvasHandle } from '../editor/MapCanvas';
 import type { AppInfo, DecorSelection, Document, Snapshot, Structure, Topic, TopicStyle, LiveEditPhase } from '../lib/types';
@@ -380,6 +381,14 @@ export default function App() {
     }).catch(() => undefined);
     return () => { cancelled = true; unlisten?.(); };
   }, [openFromPath]);
+
+  // macOS：⌘ 组合键先被 NSApp 菜单吃掉，WebView 的 keydown 收不到它们。
+  // 原生本地事件监视器把应用快捷键转成 mac-key 事件，这里重放成合成键盘
+  // 事件走同一张快捷键表（详见 src/lib/macKeys.ts）。
+  useEffect(() => {
+    if (!isMacPlatform()) return;
+    return installMacKeyBridge();
+  }, []);
 
   // Bootstrap: XMind normally opens on a clean, unsaved "未命名" map (one
   // central topic + four main topics), never on the document left behind by

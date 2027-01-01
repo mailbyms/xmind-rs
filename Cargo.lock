@@ -4836,7 +4836,10 @@ version = "0.6.7"
 dependencies = [
  "aicompat",
  "base64 0.22.1",
+ "block2",
  "chrono",
+ "objc2",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tauri",

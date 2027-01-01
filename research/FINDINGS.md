@@ -4217,3 +4217,48 @@ markerBorderLineColor: () => white
   实测系统关闭同样弹提示。
 - 跨平台核对：菜单代码只在 macOS 分支启用，但已在 Windows 上临时去掉 `cfg`
   做 `cargo check` 通过（API 均为 Tauri 桌面通用接口）。
+
+
+## 72. macOS 键盘快捷键失效（⌘Q 不退出、⌘S/⌘C 等全部无反应）
+- 现象：v0.6.7 macOS dmg 里所有 ⌘ 组合快捷键无反应，⌘Q 不退出应用，鼠标操作正常。
+- 根因（两处叠加）：
+  1. Tauri v2 的 macOS WebView 是窗口子视图，wry 为规避 `tauri#9426` 在
+     `performKeyEquivalent:` 直接返回 NO：NSApplication 先按菜单 key equivalent
+     匹配 ⌘ 组合键，JavaScript `keydown` 收不到任何 ⌘ 组合键。`App.tsx` 的
+     `event.ctrlKey || event.metaKey` 快捷键表在 macOS 上等于整体失效
+     （Windows / Linux 正常，所以回归一直没发现）。
+  2. `build_macos_menu` 的 Edit 菜单仍是预定义项（只对文本响应者生效），
+     其余 Cmd 组合没有任何菜单项承接；⌘Q 依赖自定义 `quit` 菜单项的
+     `on_menu_event` 回调。
+- 修复：新增 `src-tauri/src/mac_keys.rs`，在 setup 里用 AppKit 本地事件监视器
+  `NSEvent::addLocalMonitorForEventsMatchingMask_handler`（KeyDown）在事件进入
+  菜单分派前截住应用自己的 ⌘ 组合键：
+  - 命中 `COMBOS` 表（与 `App.tsx` keydown 分支一一对应的 32 条：键码 + Shift/Alt，
+    code/key 用浏览器键名）就 `emit("mac-key", payload)` 并返回 null 消费事件；
+  - ⌘Q（键码 12）在监视器里直接 `request_user_exit`（未保存检查），菜单里的
+    `quit` 项保留作鼠标入口与菜单栏提示，键盘路径先被消费不会重复；
+  - 其余（⌘H/⌘M/⌘W/系统组合）原样放行给系统菜单。
+  - 文本输入框（input / textarea / select / contenteditable）聚焦时，前端通过
+    `mac_keys_editing` 把焦点状态同步给原生侧，撤销/复制/粘贴/全选/删除等
+    `FIELD_NATIVE` 组合放回系统，保留原生文本编辑体验；⌘Q 不受此影响。
+  - 前端 `src/lib/macKeys.ts`：`listen('mac-key')` 后在 `document.activeElement`
+    上派发合成 `KeyboardEvent('keydown', { key, code, metaKey:true, shiftKey, altKey })`，
+    气泡到 window 后被 `App.tsx` 原有 keydown 逻辑处理——判定与行为同 Windows；
+    code/key 用规范键名，顺带绕过 Option 组合下 `event.key` 变成 `÷`/`º` 的问题。
+    仅在 `isMacPlatform()` 为真时安装（Windows / Linux 零改动）。
+- 校验：Windows 侧 `tsc --noEmit`、`npm run build`、`cargo test -p xmind-rs` 17 项、
+  `cargo check` 通过；新增 `scripts/check-mac-shortcuts.mjs` 静态核对 COMBOS 表与
+  `App.tsx` keydown 分支（32 条原生项覆盖 31 条前端分支、132 项检查全过），防止两侧漂移。
+  macOS 目标无法在工作区整体交叉检查（本机无 C 交叉编译器，
+  `objc2-exception-helper` / `ring` 的 build script 需要 cc；临时放一份
+  aarch64-apple-darwin 的 rust-std 并把 `imp` 模块抽到同依赖的临时 crate，
+  `cargo check --target aarch64-apple-darwin` 通过，验证了 NSEvent 监视器 /
+  block2 / NSEventModifierFlags / RcBlock 的 API 用法；Tauri `emit` 签名照
+  2.12.5 源码核对）。
+- 主线程安全性：本地监视器回调运行在主线程的 `sendEvent:` 中；
+  `tauri-runtime-wry` 的 `Context::send_user_message` 检测到当前为主线程时直接
+  调用 `handle_user_message`，因此 `handle.emit("mac-key")` 不会因等待主线程派发而死锁；
+  `request_exit` 走 `proxy.send_event(Message::RequestExit)`，同样非阻塞。
+  Apple 文档确认本地监视器在事件分派前收到副本、返回 nil 即截断分派（含菜单 key equivalent）。
+- 备注：真机 macOS 行为（尤其合成 keydown 是否被 WKWebView 接受、监视器
+  与菜单事件顺序）尚需在 Mac 上实测，不能在 Windows 开发机上验证。
